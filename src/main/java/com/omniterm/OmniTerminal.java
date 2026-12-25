@@ -31,12 +31,14 @@ public final class OmniTerminal implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (openTerminalKey.consumeClick()) {
                 if (client.player != null && client.level != null && client.screen == null) {
+                    OmniConfig.load();
                     StorageService.get().startScan(client);
                     client.setScreen(new TerminalScreen());
                 }
             }
             StorageService.get().tick(client);
         });
+        OmniConfig.load();
         LOGGER.info("Omni Terminal client initialized");
     }
 }

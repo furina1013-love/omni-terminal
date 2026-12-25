@@ -50,7 +50,7 @@ public final class StorageService {
     private static final StorageService INSTANCE = new StorageService();
     public static StorageService get() { return INSTANCE; }
 
-    public enum Mode { IDLE, SCANNING, TAKING, CRAFTING }
+    public enum Mode { IDLE, SCANNING, TAKING, DEPOSITING, CRAFTING }
 
     public record Snapshot(BlockPos pos, List<ItemStack> slots, String label) {}
     public record ItemEntry(Item item, Component name, ItemStack icon, long total, int containers) {}
@@ -92,6 +92,16 @@ public final class StorageService {
     private long takeBefore;
     private final Deque<Click> clicks = new ArrayDeque<>();
     private final Deque<BlockPos> takeQueue = new ArrayDeque<>();
+
+    // 存入（背包 → 容器）
+    private ItemStack depositRef;
+    private long depositRemaining;
+    private boolean depositAll;
+    private int depositInvIndex = -1;
+    private boolean depositJobActive;
+    private long depositMoved;
+    private long depositBefore;
+    private final Deque<BlockPos> depositQueue = new ArrayDeque<>();
 
     // 合成
     private int craftStep;
@@ -162,6 +172,7 @@ public final class StorageService {
         switch (mode) {
             case SCANNING -> tickScan(mc);
             case TAKING -> tickTake(mc);
+            case DEPOSITING -> tickDeposit(mc);
             case CRAFTING -> tickCraft(mc);
             default -> { }
         }
@@ -171,8 +182,10 @@ public final class StorageService {
         session = null;
         clicks.clear();
         takeQueue.clear();
+        depositQueue.clear();
         pendingScan.clear();
         takeJobActive = false;
+        depositJobActive = false;
         settling = false;
         craftPlan = null;
         mode = Mode.IDLE;
@@ -186,8 +199,10 @@ public final class StorageService {
         }
         clicks.clear();
         takeQueue.clear();
+        depositQueue.clear();
         pendingScan.clear();
         takeJobActive = false;
+        depositJobActive = false;
         settling = false;
         craftPlan = null;
         mode = Mode.IDLE;
@@ -216,7 +231,7 @@ public final class StorageService {
         LocalPlayer player = mc.player;
         ClientLevel level = mc.level;
         Vec3 eye = player.getEyePosition();
-        double range = Math.max(2.0, player.blockInteractionRange() - 0.35);
+        double range = Math.min(OmniConfig.get().scanRadius, Math.max(2.0, player.blockInteractionRange() - 0.35));
         double rangeSq = range * range;
         BlockPos origin = player.blockPosition();
         int r = (int) Math.ceil(range) + 1;
@@ -242,7 +257,7 @@ public final class StorageService {
         LocalPlayer player = mc.player;
         ClientLevel level = mc.level;
         Vec3 eye = player.getEyePosition();
-        double range = Math.max(2.0, player.blockInteractionRange() - 0.35);
+        double range = Math.min(OmniConfig.get().scanRadius, Math.max(2.0, player.blockInteractionRange() - 0.35));
         double best = Double.MAX_VALUE;
         BlockPos origin = player.blockPosition();
         int r = (int) Math.ceil(range) + 1;
@@ -668,6 +683,188 @@ public final class StorageService {
         status = message != null ? message : "合成完成";
         rebuildItems();
         rebuildRecipes(mc);
+    }
+
+    // ------------------------------------------------------------------ 存入（背包 → 附近容器）
+
+    /** 把玩家背包某个槽位（或全部同类物品）存入附近容器。invIndex 为背包索引 0-35。 */
+    public void requestDeposit(Minecraft mc, int invIndex, ItemStack reference, int amount, boolean all) {
+        if (mode != Mode.IDLE || reference == null || reference.isEmpty() || mc.player == null) return;
+        if (snapshots.isEmpty()) {
+            status = "没有可存入的容器";
+            return;
+        }
+        beginDeposit(mc, invIndex, reference.copy(), all ? Long.MAX_VALUE : amount, all);
+        mode = Mode.DEPOSITING;
+        status = "存入中...";
+    }
+
+    private void beginDeposit(Minecraft mc, int invIndex, ItemStack ref, long amount, boolean all) {
+        depositRef = ref;
+        depositRemaining = amount;
+        depositAll = all;
+        depositInvIndex = invIndex;
+        depositMoved = 0;
+        depositBefore = 0;
+        settling = false;
+        settleTicks = 0;
+        clicks.clear();
+        depositQueue.clear();
+        List<BlockPos> same = new ArrayList<>();
+        List<BlockPos> others = new ArrayList<>();
+        for (Snapshot s : snapshots.values()) {
+            boolean has = false;
+            for (ItemStack st : s.slots()) {
+                if (!st.isEmpty() && ItemStack.isSameItemSameComponents(st, ref)) {
+                    has = true;
+                    break;
+                }
+            }
+            (has ? same : others).add(s.pos());
+        }
+        depositQueue.addAll(same);
+        depositQueue.addAll(others);
+        depositJobActive = true;
+    }
+
+    private void tickDeposit(Minecraft mc) {
+        if (depositStep(mc)) {
+            depositJobActive = false;
+            mode = Mode.IDLE;
+            status = depositMoved > 0 ? "已存入 " + depositMoved + " 个" : "没有空间或无法存入";
+            rebuildItems();
+            rebuildRecipes(mc);
+        }
+    }
+
+    /** 驱动存入子任务，完成时返回 true。 */
+    private boolean depositStep(Minecraft mc) {
+        if (mc.player.isShiftKeyDown()) return false;
+        if (session == null) {
+            if (depositRemaining <= 0) return true;
+            BlockPos next = depositQueue.poll();
+            if (next == null) return true;
+            session = new ContainerSession(next, SESSION_TIMEOUT_MS);
+            session.start(mc);
+            clicks.clear();
+            settling = false;
+            settleTicks = 0;
+            depositBefore = 0;
+            return false;
+        }
+        ContainerSession s = session;
+        if (s.phase() == ContainerSession.Phase.SYNCED) {
+            if (settling) {
+                if (--settleTicks <= 0) finishDepositContainer(mc, s);
+                return false;
+            }
+            if (clicks.isEmpty()) {
+                planDepositClicks(s);
+                if (clicks.isEmpty()) {
+                    finishDepositContainer(mc, s);
+                    return false;
+                }
+            }
+            int budget = CLICKS_PER_TICK;
+            while (budget-- > 0 && !clicks.isEmpty()) {
+                Click c = clicks.poll();
+                mc.gameMode.handleContainerInput(s.menu().containerId, c.slot(), c.button(), c.input(), mc.player);
+            }
+            if (clicks.isEmpty()) {
+                settling = true;
+                settleTicks = SETTLE_TICKS;
+            }
+        } else if (s.phase() == ContainerSession.Phase.FAILED || s.phase() == ContainerSession.Phase.CLOSED) {
+            s.abort(mc);
+            session = null;
+            settling = false;
+        }
+        return false;
+    }
+
+    private static int menuSlotForInventoryIndex(int containerSlots, int invIndex) {
+        if (invIndex < 0) return -1;
+        return invIndex < 9 ? containerSlots + 27 + invIndex : containerSlots + (invIndex - 9);
+    }
+
+    private void planDepositClicks(ContainerSession s) {
+        AbstractContainerMenu menu = s.menu();
+        if (menu == null) return;
+        int containerSlots = ContainerSession.containerSlots(menu);
+        depositBefore = countMatchingInSlots(menu, containerSlots, depositRef);
+        long need = depositRemaining;
+        if (depositAll) {
+            for (int j = containerSlots; j < menu.slots.size() && need > 0; j++) {
+                ItemStack st = menu.slots.get(j).getItem();
+                if (st.isEmpty() || !ItemStack.isSameItemSameComponents(st, depositRef)) continue;
+                clicks.add(new Click(j, 0, ContainerInput.QUICK_MOVE));
+                need -= st.getCount();
+            }
+            return;
+        }
+        int j = menuSlotForInventoryIndex(containerSlots, depositInvIndex);
+        if (j < 0 || j >= menu.slots.size()) return;
+        ItemStack st = menu.slots.get(j).getItem();
+        if (st.isEmpty() || !ItemStack.isSameItemSameComponents(st, depositRef)) return;
+        if (need >= st.getCount()) {
+            clicks.add(new Click(j, 0, ContainerInput.QUICK_MOVE));
+        } else {
+            addPartialDepositClicks(menu, containerSlots, j, st, (int) Math.min(need, st.getCount()));
+        }
+    }
+
+    /** 从玩家槽位拾起整组，逐个右键放进容器（先补同类未满堆，再放空槽），最后把剩余放回玩家槽位。 */
+    private void addPartialDepositClicks(AbstractContainerMenu menu, int containerSlots, int playerSlot, ItemStack stack, int k) {
+        List<int[]> targets = new ArrayList<>();
+        for (int i = 0; i < containerSlots; i++) {
+            ItemStack c = menu.slots.get(i).getItem();
+            if (!c.isEmpty() && ItemStack.isSameItemSameComponents(c, stack) && c.getCount() < c.getMaxStackSize()) {
+                targets.add(new int[]{i, c.getMaxStackSize() - c.getCount()});
+            }
+        }
+        for (int i = 0; i < containerSlots; i++) {
+            if (menu.slots.get(i).getItem().isEmpty()) {
+                targets.add(new int[]{i, Math.min(stack.getMaxStackSize(), k)});
+            }
+        }
+        if (targets.isEmpty()) return;
+        int left = k;
+        clicks.add(new Click(playerSlot, 0, ContainerInput.PICKUP));
+        for (int[] t : targets) {
+            if (left <= 0) break;
+            int n = Math.min(left, t[1]);
+            for (int x = 0; x < n; x++) clicks.add(new Click(t[0], 1, ContainerInput.PICKUP));
+            left -= n;
+        }
+        clicks.add(new Click(playerSlot, 0, ContainerInput.PICKUP));
+    }
+
+    private void finishDepositContainer(Minecraft mc, ContainerSession s) {
+        AbstractContainerMenu menu = s.menu();
+        if (menu != null) {
+            int containerSlots = ContainerSession.containerSlots(menu);
+            long after = countMatchingInSlots(menu, containerSlots, depositRef);
+            long moved = Math.max(0, after - depositBefore);
+            depositMoved += moved;
+            depositRemaining = Math.max(0, depositRemaining - moved);
+            Snapshot snap = snapshotFromMenu(mc, s, menu);
+            if (snap != null) snapshots.put(s.pos(), snap);
+        }
+        s.close(mc);
+        session = null;
+        settling = false;
+        settleTicks = 0;
+        clicks.clear();
+        rebuildItems();
+    }
+
+    private static long countMatchingInSlots(AbstractContainerMenu menu, int slots, ItemStack ref) {
+        long n = 0;
+        for (int i = 0; i < slots && i < menu.slots.size(); i++) {
+            ItemStack st = menu.slots.get(i).getItem();
+            if (!st.isEmpty() && ItemStack.isSameItemSameComponents(st, ref)) n += st.getCount();
+        }
+        return n;
     }
 
     // ------------------------------------------------------------------ mixin 回调

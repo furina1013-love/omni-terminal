@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-25
+
+### Added
+- 配置文件 `config/omni-terminal.json`：界面偏移 `guiOffsetX/guiOffsetY`、网格行列数 `gridColumns/gridRows`、扫描半径上限 `scanRadius`、`showInventory`、`showCraftingTab`；每次打开终端时重新读取，改完不用重启。
+- 终端底部玩家背包面板（3 行背包 + 1 行快捷栏）：左键把整组存入附近容器，右键存入 1 个，Shift+左键把背包内所有同类物品存入；优先存入已有同类物品的容器。
+- 界面布局随配置自适应：面板按网格大小计算并居中，超出屏幕时自动贴边，消除按钮与提示文字重叠。
+
+### Fixed
+- 修正界面元素重叠（"重新扫描"按钮与底部提示文字重叠）及小屏/高 GUI 缩放下越界的问题。
+
 ## [0.1.0] - 2026-12-25
 
 ### Added

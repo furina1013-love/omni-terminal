@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.omniterm"
-version = "0.1.0"
+// version 由 gradle.properties 提供
 
 repositories {
     // Loom 会强制把 org.lwjgl 限定在 Maven Central（名为 MavenCentralLWJGL 的仓库）。
