@@ -20,3 +20,6 @@ Thumbs.db
 # Local env
 *.log
 .env
+
+# Local CI artifacts
+artifacts/
