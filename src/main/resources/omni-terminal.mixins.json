@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.omniterm.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "ClientPacketListenerMixin",
+    "MenuScreensMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

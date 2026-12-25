@@ -1,0 +1,700 @@
+package com.omniterm;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.recipebook.RecipeCollection;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.Holder;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.util.context.ContextMap;
+import net.minecraft.world.Container;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.inventory.MenuType;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.crafting.display.RecipeDisplayEntry;
+import net.minecraft.world.item.crafting.display.RecipeDisplayId;
+import net.minecraft.world.item.crafting.display.ShapedCraftingRecipeDisplay;
+import net.minecraft.world.item.crafting.display.ShapelessCraftingRecipeDisplay;
+import net.minecraft.world.item.crafting.display.SlotDisplayContext;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.ChestType;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * 客户端存储服务：负责扫描附近容器、维护物品索引、执行拿取与合成任务。
+ * 所有操作都通过原版交互（useItemOn + 容器点击）完成，不需要服务端安装本模组。
+ */
+public final class StorageService {
+    private static final StorageService INSTANCE = new StorageService();
+    public static StorageService get() { return INSTANCE; }
+
+    public enum Mode { IDLE, SCANNING, TAKING, CRAFTING }
+
+    public record Snapshot(BlockPos pos, List<ItemStack> slots, String label) {}
+    public record ItemEntry(Item item, Component name, ItemStack icon, long total, int containers) {}
+    public record RecipeEntry(RecipeDisplayId id, ItemStack result, List<Ingredient> requirements, boolean craftable) {}
+    private record Click(int slot, int button, ContainerInput input) {}
+
+    private static final int SESSION_TIMEOUT_MS = 1500;
+    private static final int CLICKS_PER_TICK = 8;
+    private static final int SETTLE_TICKS = 5;
+
+    private Mode mode = Mode.IDLE;
+    private String status = "就绪";
+    private int scanProgress;
+    private int scanTotal;
+
+    private final Map<BlockPos, Snapshot> snapshots = new LinkedHashMap<>();
+    private final List<ItemEntry> items = new ArrayList<>();
+    private List<RecipeEntry> recipes = new ArrayList<>();
+
+    private ContainerSession session;
+    private int lastClosedId = -1;
+    private long lastClosedAt;
+
+    private boolean quickShulker;
+    private BlockPos craftingTablePos;
+
+    // 扫描
+    private Deque<BlockPos> pendingScan = new ArrayDeque<>();
+
+    // 拿取
+    private Item takeItem;
+    private long takeRemaining;
+    private boolean takeAll;
+    private boolean takeFull;
+    private boolean takeJobActive;
+    private boolean settling;
+    private int settleTicks;
+    private long takeMoved;
+    private long takeBefore;
+    private final Deque<Click> clicks = new ArrayDeque<>();
+    private final Deque<BlockPos> takeQueue = new ArrayDeque<>();
+
+    // 合成
+    private int craftStep;
+    private int craftIterations;
+    private int craftSettle;
+    private boolean craftUseMax;
+    private RecipeDisplayId craftRecipeId;
+    private Deque<Map.Entry<Item, Integer>> craftPlan;
+
+    private StorageService() {}
+
+    // ------------------------------------------------------------------ getters
+
+    public Mode mode() { return mode; }
+    public String status() { return status; }
+    public int scanProgress() { return scanProgress; }
+    public int scanTotal() { return scanTotal; }
+    public boolean isQuickShulker() { return quickShulker; }
+    public boolean hasCraftingTable() { return craftingTablePos != null; }
+    public List<ItemEntry> items() { return items; }
+    public List<RecipeEntry> recipes() { return recipes; }
+
+    public List<ItemEntry> filteredItems(String query) {
+        String[] tokens = tokens(query);
+        List<ItemEntry> out = new ArrayList<>();
+        for (ItemEntry e : items) {
+            String name = e.name().getString().toLowerCase(Locale.ROOT);
+            String id = BuiltInRegistries.ITEM.getKey(e.item()).toString().toLowerCase(Locale.ROOT);
+            if (matches(tokens, name, id)) out.add(e);
+        }
+        return out;
+    }
+
+    public List<RecipeEntry> filteredRecipes(String query) {
+        String[] tokens = tokens(query);
+        List<RecipeEntry> out = new ArrayList<>();
+        for (RecipeEntry r : recipes) {
+            String name = r.result().getHoverName().getString().toLowerCase(Locale.ROOT);
+            String id = BuiltInRegistries.ITEM.getKey(r.result().getItem()).toString().toLowerCase(Locale.ROOT);
+            if (matches(tokens, name, id)) out.add(r);
+        }
+        return out;
+    }
+
+    private static String[] tokens(String query) {
+        if (query == null) return new String[0];
+        String q = query.trim().toLowerCase(Locale.ROOT);
+        if (q.isEmpty()) return new String[0];
+        return q.split("\\s+");
+    }
+
+    private static boolean matches(String[] tokens, String name, String id) {
+        for (String t : tokens) {
+            if (!name.contains(t) && !id.contains(t)) return false;
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------------------ tick
+
+    public void tick(Minecraft mc) {
+        if (mc.player == null || mc.level == null) {
+            reset();
+            return;
+        }
+        if (mode == Mode.IDLE) return;
+        if (session != null) session.tick();
+        switch (mode) {
+            case SCANNING -> tickScan(mc);
+            case TAKING -> tickTake(mc);
+            case CRAFTING -> tickCraft(mc);
+            default -> { }
+        }
+    }
+
+    private void reset() {
+        session = null;
+        clicks.clear();
+        takeQueue.clear();
+        pendingScan.clear();
+        takeJobActive = false;
+        settling = false;
+        craftPlan = null;
+        mode = Mode.IDLE;
+        status = "就绪";
+    }
+
+    public void cancel(Minecraft mc) {
+        if (session != null) {
+            session.abort(mc);
+            session = null;
+        }
+        clicks.clear();
+        takeQueue.clear();
+        pendingScan.clear();
+        takeJobActive = false;
+        settling = false;
+        craftPlan = null;
+        mode = Mode.IDLE;
+        status = "已取消";
+    }
+
+    // ------------------------------------------------------------------ 扫描
+
+    public void startScan(Minecraft mc) {
+        if (mode != Mode.IDLE || mc.player == null || mc.level == null) return;
+        quickShulker = FabricLoader.getInstance().isModLoaded("quickshulker");
+        snapshots.clear();
+        items.clear();
+        recipes = new ArrayList<>();
+        List<BlockPos> candidates = findContainers(mc);
+        pendingScan = new ArrayDeque<>(candidates);
+        scanTotal = candidates.size();
+        scanProgress = 0;
+        status = "扫描中 0/" + scanTotal;
+        detectCraftingTable(mc);
+        rebuildRecipes(mc);
+        mode = Mode.SCANNING;
+    }
+
+    private List<BlockPos> findContainers(Minecraft mc) {
+        LocalPlayer player = mc.player;
+        ClientLevel level = mc.level;
+        Vec3 eye = player.getEyePosition();
+        double range = Math.max(2.0, player.blockInteractionRange() - 0.35);
+        double rangeSq = range * range;
+        BlockPos origin = player.blockPosition();
+        int r = (int) Math.ceil(range) + 1;
+        List<BlockPos> out = new ArrayList<>();
+        for (BlockPos p : BlockPos.betweenClosed(origin.offset(-r, -r, -r), origin.offset(r, r, r))) {
+            BlockPos pos = p.immutable();
+            if (!(level.getBlockEntity(pos) instanceof Container container)) continue;
+            if (container.getContainerSize() <= 0) continue;
+            if (new AABB(pos).inflate(0.05).distanceToSqr(eye) > rangeSq) continue;
+            BlockState state = level.getBlockState(pos);
+            if (state.hasProperty(ChestBlock.TYPE) && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
+                Direction dir = ChestBlock.getConnectedDirection(state);
+                if (dir != null && pos.relative(dir).compareTo(pos) < 0) continue;
+            }
+            out.add(pos);
+        }
+        out.sort(Comparator.comparingDouble(p -> origin.distSqr(p)));
+        return out;
+    }
+
+    private void detectCraftingTable(Minecraft mc) {
+        craftingTablePos = null;
+        LocalPlayer player = mc.player;
+        ClientLevel level = mc.level;
+        Vec3 eye = player.getEyePosition();
+        double range = Math.max(2.0, player.blockInteractionRange() - 0.35);
+        double best = Double.MAX_VALUE;
+        BlockPos origin = player.blockPosition();
+        int r = (int) Math.ceil(range) + 1;
+        for (BlockPos p : BlockPos.betweenClosed(origin.offset(-r, -r, -r), origin.offset(r, r, r))) {
+            BlockPos pos = p.immutable();
+            if (!level.getBlockState(pos).is(Blocks.CRAFTING_TABLE)) continue;
+            double d = new AABB(pos).inflate(0.05).distanceToSqr(eye);
+            if (d <= range * range && d < best) {
+                best = d;
+                craftingTablePos = pos;
+            }
+        }
+    }
+
+    private void tickScan(Minecraft mc) {
+        if (mc.player.isShiftKeyDown()) return;
+        if (session == null) {
+            BlockPos next = pendingScan.poll();
+            if (next == null) {
+                finishScan(mc);
+                return;
+            }
+            session = new ContainerSession(next, SESSION_TIMEOUT_MS);
+            session.start(mc);
+            return;
+        }
+        ContainerSession s = session;
+        switch (s.phase()) {
+            case SYNCED -> {
+                snapshots.put(s.pos(), snapshotFromMenu(mc, s, s.menu()));
+                s.close(mc);
+                session = null;
+                scanProgress++;
+                status = "扫描中 " + scanProgress + "/" + scanTotal;
+                rebuildItems();
+            }
+            case FAILED, CLOSED -> {
+                s.abort(mc);
+                session = null;
+                scanProgress++;
+            }
+            default -> { }
+        }
+    }
+
+    private void finishScan(Minecraft mc) {
+        session = null;
+        mode = Mode.IDLE;
+        status = "在线 " + snapshots.size() + " 个容器";
+        rebuildItems();
+        rebuildRecipes(mc);
+    }
+
+    private Snapshot snapshotFromMenu(Minecraft mc, ContainerSession s, AbstractContainerMenu menu) {
+        if (menu == null) return null;
+        String label = mc.level.getBlockState(s.pos()).getBlock().getName().getString();
+        return new Snapshot(s.pos(), ContainerSession.copyContainerSlots(menu), label);
+    }
+
+    private void rebuildItems() {
+        Map<Item, long[]> totals = new LinkedHashMap<>();
+        Map<Item, ItemStack> icons = new HashMap<>();
+        for (Snapshot s : snapshots.values()) {
+            Set<Item> seen = new HashSet<>();
+            for (ItemStack st : s.slots()) {
+                if (st.isEmpty()) continue;
+                long[] t = totals.computeIfAbsent(st.getItem(), k -> new long[2]);
+                t[0] += st.getCount();
+                icons.putIfAbsent(st.getItem(), st.copyWithCount(1));
+                if (seen.add(st.getItem())) t[1]++;
+            }
+        }
+        List<ItemEntry> list = new ArrayList<>();
+        for (Map.Entry<Item, long[]> e : totals.entrySet()) {
+            ItemStack icon = icons.get(e.getKey());
+            list.add(new ItemEntry(e.getKey(), icon.getHoverName(), icon, e.getValue()[0], (int) e.getValue()[1]));
+        }
+        list.sort(Comparator.comparing(ie -> ie.name().getString().toLowerCase(Locale.ROOT)));
+        items.clear();
+        items.addAll(list);
+    }
+
+    // ------------------------------------------------------------------ 拿取
+
+    public void requestTake(Minecraft mc, Item item, int amount, boolean all) {
+        if (mode != Mode.IDLE || item == null || mc.player == null) return;
+        beginTake(mc, item, all ? Long.MAX_VALUE : amount, all);
+        mode = Mode.TAKING;
+        status = "拿取中...";
+    }
+
+    private void beginTake(Minecraft mc, Item item, long amount, boolean all) {
+        takeItem = item;
+        takeRemaining = amount;
+        takeAll = all;
+        takeFull = false;
+        takeMoved = 0;
+        takeBefore = 0;
+        settling = false;
+        settleTicks = 0;
+        clicks.clear();
+        takeQueue.clear();
+        for (Snapshot s : snapshots.values()) {
+            for (ItemStack st : s.slots()) {
+                if (!st.isEmpty() && st.getItem() == item) {
+                    takeQueue.add(s.pos());
+                    break;
+                }
+            }
+        }
+        takeJobActive = true;
+    }
+
+    private void tickTake(Minecraft mc) {
+        if (takeStep(mc)) {
+            takeJobActive = false;
+            mode = Mode.IDLE;
+            if (takeMoved > 0) {
+                status = "已拿取 " + takeMoved + " 个";
+            } else if (takeFull) {
+                status = "背包已满或无法拿取";
+            } else {
+                status = "没有可拿取的物品";
+            }
+            rebuildItems();
+            rebuildRecipes(mc);
+        }
+    }
+
+    /** 驱动拿取子任务，完成时返回 true。 */
+    private boolean takeStep(Minecraft mc) {
+        if (mc.player.isShiftKeyDown()) return false;
+        if (session == null) {
+            if (takeRemaining <= 0 || takeFull) return true;
+            BlockPos next = takeQueue.poll();
+            if (next == null) return true;
+            session = new ContainerSession(next, SESSION_TIMEOUT_MS);
+            session.start(mc);
+            clicks.clear();
+            settling = false;
+            settleTicks = 0;
+            takeBefore = 0;
+            return false;
+        }
+        ContainerSession s = session;
+        if (s.phase() == ContainerSession.Phase.SYNCED) {
+            if (settling) {
+                if (--settleTicks <= 0) finishTakeContainer(mc, s);
+                return false;
+            }
+            if (clicks.isEmpty()) {
+                planTakeClicks(s);
+                if (clicks.isEmpty()) {
+                    finishTakeContainer(mc, s);
+                    return false;
+                }
+            }
+            int budget = CLICKS_PER_TICK;
+            while (budget-- > 0 && !clicks.isEmpty()) {
+                Click c = clicks.poll();
+                mc.gameMode.handleContainerInput(s.menu().containerId, c.slot(), c.button(), c.input(), mc.player);
+            }
+            if (clicks.isEmpty()) {
+                settling = true;
+                settleTicks = SETTLE_TICKS;
+            }
+        } else if (s.phase() == ContainerSession.Phase.FAILED || s.phase() == ContainerSession.Phase.CLOSED) {
+            s.abort(mc);
+            session = null;
+            settling = false;
+        }
+        return false;
+    }
+
+    private void planTakeClicks(ContainerSession s) {
+        AbstractContainerMenu menu = s.menu();
+        if (menu == null) return;
+        int containerSlots = ContainerSession.containerSlots(menu);
+        takeBefore = countInSlots(menu, containerSlots, takeItem);
+        long need = takeRemaining;
+        for (int i = 0; i < containerSlots && need > 0; i++) {
+            ItemStack st = menu.slots.get(i).getItem();
+            if (st.isEmpty() || st.getItem() != takeItem) continue;
+            int count = st.getCount();
+            if (need >= count) {
+                clicks.add(new Click(i, 0, ContainerInput.QUICK_MOVE));
+                need -= count;
+            } else {
+                int k = (int) Math.min(need, count - 1);
+                int target = findPlayerSlot(menu, containerSlots, st);
+                if (target < 0) {
+                    takeFull = true;
+                    break;
+                }
+                clicks.add(new Click(i, 0, ContainerInput.PICKUP));
+                for (int n = 0; n < k; n++) clicks.add(new Click(target, 1, ContainerInput.PICKUP));
+                clicks.add(new Click(i, 0, ContainerInput.PICKUP));
+                need -= k;
+            }
+        }
+    }
+
+    private int findPlayerSlot(AbstractContainerMenu menu, int containerSlots, ItemStack reference) {
+        for (int j = containerSlots; j < menu.slots.size(); j++) {
+            ItemStack p = menu.slots.get(j).getItem();
+            if (!p.isEmpty() && ItemStack.isSameItemSameComponents(p, reference) && p.getCount() < p.getMaxStackSize()) {
+                return j;
+            }
+        }
+        for (int j = containerSlots; j < menu.slots.size(); j++) {
+            if (menu.slots.get(j).getItem().isEmpty()) return j;
+        }
+        return -1;
+    }
+
+    private void finishTakeContainer(Minecraft mc, ContainerSession s) {
+        AbstractContainerMenu menu = s.menu();
+        if (menu != null) {
+            int containerSlots = ContainerSession.containerSlots(menu);
+            long after = countInSlots(menu, containerSlots, takeItem);
+            long moved = Math.max(0, takeBefore - after);
+            takeMoved += moved;
+            takeRemaining = Math.max(0, takeRemaining - moved);
+            if (moved <= 0 && takeBefore > 0) takeFull = true;
+            Snapshot snap = snapshotFromMenu(mc, s, menu);
+            if (snap != null) snapshots.put(s.pos(), snap);
+        }
+        s.close(mc);
+        session = null;
+        settling = false;
+        settleTicks = 0;
+        clicks.clear();
+        rebuildItems();
+    }
+
+    private static long countInSlots(AbstractContainerMenu menu, int slots, Item item) {
+        long n = 0;
+        for (int i = 0; i < slots && i < menu.slots.size(); i++) {
+            ItemStack st = menu.slots.get(i).getItem();
+            if (!st.isEmpty() && st.getItem() == item) n += st.getCount();
+        }
+        return n;
+    }
+
+    private long countInPlayer(Minecraft mc, Item item) {
+        long n = 0;
+        for (ItemStack st : mc.player.getInventory().getNonEquipmentItems()) {
+            if (!st.isEmpty() && st.getItem() == item) n += st.getCount();
+        }
+        return n;
+    }
+
+    // ------------------------------------------------------------------ 合成
+
+    private void rebuildRecipes(Minecraft mc) {
+        List<RecipeEntry> list = new ArrayList<>();
+        recipes = list;
+        if (mc.player == null || mc.level == null || !quickShulker || craftingTablePos == null) return;
+        ContextMap ctx = SlotDisplayContext.fromLevel(mc.level);
+        Map<Item, Long> available = availableItems(mc);
+        for (RecipeCollection col : mc.player.getRecipeBook().getCollections()) {
+            for (RecipeDisplayEntry e : col.getRecipes()) {
+                if (!(e.display() instanceof ShapedCraftingRecipeDisplay)
+                        && !(e.display() instanceof ShapelessCraftingRecipeDisplay)) {
+                    continue;
+                }
+                Optional<List<Ingredient>> reqs = e.craftingRequirements();
+                if (reqs.isEmpty() || reqs.get().isEmpty()) continue;
+                ItemStack result = e.display().result().resolveForFirstStack(ctx);
+                if (result.isEmpty()) continue;
+                list.add(new RecipeEntry(e.id(), result.copy(), reqs.get(),
+                        planIngredients(reqs.get(), available) != null));
+            }
+        }
+        list.sort(Comparator.comparing(r -> r.result().getHoverName().getString().toLowerCase(Locale.ROOT)));
+    }
+
+    private Map<Item, Long> availableItems(Minecraft mc) {
+        Map<Item, Long> map = new HashMap<>();
+        for (Snapshot s : snapshots.values()) {
+            for (ItemStack st : s.slots()) {
+                if (!st.isEmpty()) map.merge(st.getItem(), (long) st.getCount(), Long::sum);
+            }
+        }
+        for (ItemStack st : mc.player.getInventory().getNonEquipmentItems()) {
+            if (!st.isEmpty()) map.merge(st.getItem(), (long) st.getCount(), Long::sum);
+        }
+        return map;
+    }
+
+    private static Map<Item, Integer> planIngredients(List<Ingredient> reqs, Map<Item, Long> available) {
+        Map<Item, Long> left = new HashMap<>(available);
+        Map<Item, Integer> plan = new LinkedHashMap<>();
+        for (Ingredient ing : reqs) {
+            boolean found = false;
+            for (Holder<Item> h : ing.items().toList()) {
+                Item it = h.value();
+                long c = left.getOrDefault(it, 0L);
+                if (c > 0) {
+                    left.put(it, c - 1);
+                    plan.merge(it, 1, Integer::sum);
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) return null;
+        }
+        return plan;
+    }
+
+    public void requestCraft(Minecraft mc, RecipeEntry entry, boolean max) {
+        if (mode != Mode.IDLE || entry == null || mc.player == null) return;
+        if (!quickShulker || craftingTablePos == null) {
+            status = "需要快捷潜影盒与附近的工作台";
+            return;
+        }
+        Map<Item, Integer> plan = planIngredients(entry.requirements(), availableItems(mc));
+        if (plan == null) {
+            status = "材料不足";
+            return;
+        }
+        craftPlan = new ArrayDeque<>(plan.entrySet());
+        craftRecipeId = entry.id();
+        craftUseMax = max;
+        craftStep = 0;
+        craftIterations = 0;
+        craftSettle = 0;
+        takeJobActive = false;
+        mode = Mode.CRAFTING;
+        status = "合成中...";
+    }
+
+    private void tickCraft(Minecraft mc) {
+        if (mc.player.isShiftKeyDown()) return;
+        switch (craftStep) {
+            case 0 -> tickCraftCollect(mc);
+            case 1 -> tickCraftOpenTable(mc);
+            case 2 -> {
+                if (--craftSettle <= 0) {
+                    craftIterations = 0;
+                    craftStep = 3;
+                }
+            }
+            case 3 -> tickCraftTakeResult(mc);
+            case 4 -> {
+                if (--craftSettle <= 0) craftStep = 3;
+            }
+            default -> finishCraft(mc, null);
+        }
+    }
+
+    private void tickCraftCollect(Minecraft mc) {
+        if (craftPlan == null || craftPlan.isEmpty()) {
+            craftStep = 1;
+            return;
+        }
+        if (!takeJobActive) {
+            Map.Entry<Item, Integer> e = craftPlan.peek();
+            int shortfall = e.getValue() - (int) countInPlayer(mc, e.getKey());
+            if (shortfall <= 0) {
+                craftPlan.poll();
+                return;
+            }
+            beginTake(mc, e.getKey(), shortfall, false);
+        }
+        if (takeStep(mc)) {
+            takeJobActive = false;
+            craftPlan.poll();
+        }
+    }
+
+    private void tickCraftOpenTable(Minecraft mc) {
+        if (session == null) {
+            detectCraftingTable(mc);
+            BlockPos table = craftingTablePos;
+            if (table == null) {
+                finishCraft(mc, "附近没有工作台");
+                return;
+            }
+            session = new ContainerSession(table, SESSION_TIMEOUT_MS);
+            session.start(mc);
+            return;
+        }
+        ContainerSession s = session;
+        if (s.phase() == ContainerSession.Phase.SYNCED) {
+            mc.gameMode.handlePlaceRecipe(s.menu().containerId, craftRecipeId, craftUseMax);
+            craftSettle = 5;
+            craftStep = 2;
+        } else if (s.phase() == ContainerSession.Phase.FAILED || s.phase() == ContainerSession.Phase.CLOSED) {
+            s.abort(mc);
+            session = null;
+            finishCraft(mc, "无法打开工作台");
+        }
+    }
+
+    private void tickCraftTakeResult(Minecraft mc) {
+        ContainerSession s = session;
+        if (s == null || s.phase() != ContainerSession.Phase.SYNCED || s.menu() == null) {
+            finishCraft(mc, "工作台已关闭");
+            return;
+        }
+        ItemStack result = s.menu().slots.get(0).getItem();
+        if (result.isEmpty() || craftIterations >= 20) {
+            s.close(mc);
+            session = null;
+            finishCraft(mc, null);
+            return;
+        }
+        mc.gameMode.handleContainerInput(s.menu().containerId, 0, 0, ContainerInput.QUICK_MOVE, mc.player);
+        craftIterations++;
+        craftSettle = 4;
+        craftStep = 4;
+    }
+
+    private void finishCraft(Minecraft mc, String message) {
+        if (session != null) {
+            session.close(mc);
+            session = null;
+        }
+        craftPlan = null;
+        takeJobActive = false;
+        mode = Mode.IDLE;
+        status = message != null ? message : "合成完成";
+        rebuildItems();
+        rebuildRecipes(mc);
+    }
+
+    // ------------------------------------------------------------------ mixin 回调
+
+    public boolean claimMenu(Minecraft mc, MenuType<?> type, int containerId) {
+        return session != null && session.claim(mc, type, containerId);
+    }
+
+    public void onContentSynced(int containerId) {
+        if (session != null) session.onContentSynced(containerId);
+    }
+
+    public boolean onServerClosedMenu(Minecraft mc, int containerId) {
+        long now = System.currentTimeMillis();
+        if (session != null && session.matches(containerId)) {
+            session.onServerClosed();
+            return true;
+        }
+        if (containerId == lastClosedId && now - lastClosedAt < 3000) {
+            lastClosedId = -1;
+            return true;
+        }
+        return false;
+    }
+
+    public void markClosed(int containerId) {
+        lastClosedId = containerId;
+        lastClosedAt = System.currentTimeMillis();
+    }
+}

@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "omni-terminal",
+  "version": "${version}",
+  "name": "Omni Terminal",
+  "description": "客户端存储终端：扫描附近容器，按键打开 AE 风格终端搜索并拿取物品；安装快捷潜影盒(quickshulker)且附近有工作台时可合成。",
+  "authors": ["furina1013-love"],
+  "contact": {
+    "homepage": "https://github.com/furina1013-love/omni-terminal",
+    "sources": "https://github.com/furina1013-love/omni-terminal",
+    "issues": "https://github.com/furina1013-love/omni-terminal/issues"
+  },
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["com.omniterm.OmniTerminal"]
+  },
+  "mixins": ["omni-terminal.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "~26.1.2",
+    "java": ">=25",
+    "fabric-api": "*"
+  },
+  "suggests": {
+    "quickshulker": "*"
+  }
+}
