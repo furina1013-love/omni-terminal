@@ -23,9 +23,9 @@ public final class OmniConfig {
     /** 物品网格列数（5-12）与行数（3-8）。 */
     public int gridColumns = 9;
     public int gridRows = 5;
-    /** 扫描半径（方块，2-64）。默认 16；实际还会受交互距离限制（见 respectInteractionRange）。 */
-    public double scanRadius = 16.0;
-    /** true：扫描半径不超过玩家交互距离（原版 4.5 格左右）；false：直接按 scanRadius 尝试（适合扩展交互距离的客户端/服务端）。 */
+    /** 扫描半径上限（方块，0-64）。0（默认）= 与玩家交互距离同步；>0 = 在交互距离内的额外上限。 */
+    public double scanRadius = 0.0;
+    /** true（默认）：只扫描服务端会接受交互的容器（复用 isWithinBlockInteractionRange(pos, 1.0)，与改手长/交互距离模组自动同步）；false：忽略交互距离，只按 scanRadius 尝试（0 时仍跟随交互距离）。 */
     public boolean respectInteractionRange = true;
     /** true：每次打开终端都重新遍历容器；false：先用上次缓存，点"重新扫描"才刷新。 */
     public boolean rescanOnOpen = false;
@@ -73,7 +73,7 @@ public final class OmniConfig {
     private void clamp() {
         gridColumns = Math.max(5, Math.min(12, gridColumns));
         gridRows = Math.max(3, Math.min(8, gridRows));
-        scanRadius = Math.max(2.0, Math.min(64.0, scanRadius));
+        scanRadius = Math.max(0.0, Math.min(64.0, scanRadius));
         openTimeoutMs = Math.max(200, Math.min(5000, openTimeoutMs));
         settleTicks = Math.max(0, Math.min(10, settleTicks));
     }

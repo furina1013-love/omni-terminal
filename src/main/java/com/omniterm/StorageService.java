@@ -96,6 +96,7 @@ public final class StorageService {
 
     private net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> lastDimension;
     private Item pendingPickupItem;
+    private final Deque<Runnable> pendingRequests = new ArrayDeque<>();
 
     // 存入（背包 → 容器）
     private ItemStack depositRef;
@@ -200,7 +201,10 @@ public final class StorageService {
             recipeGroups = new ArrayList<>();
         }
         lastDimension = dim;
-        if (mode == Mode.IDLE) return;
+        if (mode == Mode.IDLE) {
+            if (!pendingRequests.isEmpty()) pendingRequests.poll().run();
+            return;
+        }
         if (session != null) session.tick();
         switch (mode) {
             case SCANNING -> tickScan(mc);
@@ -222,6 +226,7 @@ public final class StorageService {
         settling = false;
         craftPlan = null;
         pendingPickupItem = null;
+        pendingRequests.clear();
         mode = Mode.IDLE;
         status = "就绪";
     }
@@ -240,6 +245,7 @@ public final class StorageService {
         settling = false;
         craftPlan = null;
         pendingPickupItem = null;
+        pendingRequests.clear();
         mode = Mode.IDLE;
         status = "已取消";
     }
@@ -282,22 +288,42 @@ public final class StorageService {
         mode = Mode.SCANNING;
     }
 
+    /**
+     * 扫描范围与交互距离同步：服务端 UseItemOn 校验的是 isWithinBlockInteractionRange(pos, 1.0)，
+     * 即 眼到方块包围盒距离 < blockInteractionRange + 1.0。respectInteractionRange=true 时直接复用它。
+     * scanRadius=0 表示跟随交互距离；>0 时作为额外上限。
+     */
+    private static boolean withinScanRange(LocalPlayer player, BlockPos pos) {
+        OmniConfig c = OmniConfig.get();
+        if (c.respectInteractionRange) {
+            if (!player.isWithinBlockInteractionRange(pos, 1.0)) return false;
+            if (c.scanRadius > 0) {
+                double d = new AABB(pos).inflate(0.05).distanceToSqr(player.getEyePosition());
+                return d <= c.scanRadius * c.scanRadius;
+            }
+            return true;
+        }
+        double lim = c.scanRadius > 0 ? c.scanRadius : player.blockInteractionRange() + 1.0;
+        return new AABB(pos).inflate(0.05).distanceToSqr(player.getEyePosition()) <= lim * lim;
+    }
+
+    private static int scanCubeRadius(LocalPlayer player) {
+        OmniConfig c = OmniConfig.get();
+        double lim = c.scanRadius > 0 ? c.scanRadius : player.blockInteractionRange() + 1.0;
+        return (int) Math.ceil(Math.min(lim, 64.0)) + 1;
+    }
+
     private List<BlockPos> findContainers(Minecraft mc) {
         LocalPlayer player = mc.player;
         ClientLevel level = mc.level;
-        Vec3 eye = player.getEyePosition();
-        OmniConfig c = OmniConfig.get();
-        double reach = Math.max(2.0, player.blockInteractionRange() - 0.35);
-        double range = c.respectInteractionRange ? Math.min(c.scanRadius, reach) : c.scanRadius;
-        double rangeSq = range * range;
         BlockPos origin = player.blockPosition();
-        int r = (int) Math.ceil(range) + 1;
+        int r = scanCubeRadius(player);
         List<BlockPos> out = new ArrayList<>();
         for (BlockPos p : BlockPos.betweenClosed(origin.offset(-r, -r, -r), origin.offset(r, r, r))) {
             BlockPos pos = p.immutable();
             if (!(level.getBlockEntity(pos) instanceof Container container)) continue;
             if (container.getContainerSize() <= 0) continue;
-            if (new AABB(pos).inflate(0.05).distanceToSqr(eye) > rangeSq) continue;
+            if (!withinScanRange(player, pos)) continue;
             BlockState state = level.getBlockState(pos);
             if (state.hasProperty(ChestBlock.TYPE) && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
                 Direction dir = ChestBlock.getConnectedDirection(state);
@@ -314,17 +340,15 @@ public final class StorageService {
         LocalPlayer player = mc.player;
         ClientLevel level = mc.level;
         Vec3 eye = player.getEyePosition();
-        OmniConfig c = OmniConfig.get();
-        double reach = Math.max(2.0, player.blockInteractionRange() - 0.35);
-        double range = c.respectInteractionRange ? Math.min(c.scanRadius, reach) : c.scanRadius;
         double best = Double.MAX_VALUE;
         BlockPos origin = player.blockPosition();
-        int r = (int) Math.ceil(range) + 1;
+        int r = scanCubeRadius(player);
         for (BlockPos p : BlockPos.betweenClosed(origin.offset(-r, -r, -r), origin.offset(r, r, r))) {
             BlockPos pos = p.immutable();
             if (!level.getBlockState(pos).is(Blocks.CRAFTING_TABLE)) continue;
+            if (!withinScanRange(player, pos)) continue;
             double d = new AABB(pos).inflate(0.05).distanceToSqr(eye);
-            if (d <= range * range && d < best) {
+            if (d < best) {
                 best = d;
                 craftingTablePos = pos;
             }
@@ -332,33 +356,38 @@ public final class StorageService {
     }
 
     private void tickScan(Minecraft mc) {
-        if (mc.player.isShiftKeyDown()) return;
-        if (session == null) {
-            BlockPos next = pendingScan.poll();
-            if (next == null) {
-                finishScan(mc);
+        while (true) {
+            if (session == null) {
+                BlockPos next = pendingScan.poll();
+                if (next == null) {
+                    finishScan(mc);
+                    return;
+                }
+                if (mc.player.isShiftKeyDown()) {
+                    pendingScan.addFirst(next);
+                    return;
+                }
+                session = new ContainerSession(next, sessionTimeoutMs());
+                session.start(mc);
                 return;
             }
-            session = new ContainerSession(next, sessionTimeoutMs());
-            session.start(mc);
-            return;
-        }
-        ContainerSession s = session;
-        switch (s.phase()) {
-            case SYNCED -> {
+            ContainerSession s = session;
+            if (s.phase() == ContainerSession.Phase.SYNCED) {
                 snapshots.put(s.pos(), snapshotFromMenu(mc, s, s.menu()));
                 s.close(mc);
                 session = null;
                 scanProgress++;
                 status = "扫描中 " + scanProgress + "/" + scanTotal;
                 rebuildItems();
+                continue;
             }
-            case FAILED, CLOSED -> {
+            if (s.phase() == ContainerSession.Phase.FAILED || s.phase() == ContainerSession.Phase.CLOSED) {
                 s.abort(mc);
                 session = null;
                 scanProgress++;
+                continue;
             }
-            default -> { }
+            return;
         }
     }
 
@@ -448,47 +477,58 @@ public final class StorageService {
 
     /** 驱动拿取子任务，完成时返回 true。 */
     private boolean takeStep(Minecraft mc) {
-        if (mc.player.isShiftKeyDown()) return false;
-        if (session == null) {
-            if (takeRemaining <= 0 || takeFull) return true;
-            BlockPos next = takeQueue.poll();
-            if (next == null) return true;
-            session = new ContainerSession(next, sessionTimeoutMs());
-            session.start(mc);
-            clicks.clear();
-            settling = false;
-            settleTicks = 0;
-            takeBefore = 0;
-            return false;
-        }
-        ContainerSession s = session;
-        if (s.phase() == ContainerSession.Phase.SYNCED) {
-            if (settling) {
-                if (--settleTicks <= 0) finishTakeContainer(mc, s);
-                return false;
-            }
-            if (clicks.isEmpty()) {
-                planTakeClicks(s);
-                if (clicks.isEmpty()) {
-                    finishTakeContainer(mc, s);
+        while (true) {
+            if (session == null) {
+                if (takeRemaining <= 0 || takeFull) return true;
+                BlockPos next = takeQueue.poll();
+                if (next == null) return true;
+                if (mc.player.isShiftKeyDown()) {
+                    takeQueue.addFirst(next);
                     return false;
                 }
+                session = new ContainerSession(next, sessionTimeoutMs());
+                session.start(mc);
+                clicks.clear();
+                settling = false;
+                settleTicks = 0;
+                takeBefore = 0;
+                return false;
             }
-            int budget = CLICKS_PER_TICK;
-            while (budget-- > 0 && !clicks.isEmpty()) {
-                Click c = clicks.poll();
-                mc.gameMode.handleContainerInput(s.menu().containerId, c.slot(), c.button(), c.input(), mc.player);
+            ContainerSession s = session;
+            if (s.phase() == ContainerSession.Phase.SYNCED) {
+                if (settling) {
+                    if (--settleTicks <= 0) {
+                        finishTakeContainer(mc, s);
+                        continue;
+                    }
+                    return false;
+                }
+                if (clicks.isEmpty()) {
+                    planTakeClicks(s);
+                    if (clicks.isEmpty()) {
+                        finishTakeContainer(mc, s);
+                        continue;
+                    }
+                }
+                int budget = CLICKS_PER_TICK;
+                while (budget-- > 0 && !clicks.isEmpty()) {
+                    Click c = clicks.poll();
+                    mc.gameMode.handleContainerInput(s.menu().containerId, c.slot(), c.button(), c.input(), mc.player);
+                }
+                if (clicks.isEmpty()) {
+                    settling = true;
+                    settleTicks = OmniConfig.get().settleTicks;
+                }
+                return false;
             }
-            if (clicks.isEmpty()) {
-                settling = true;
-                settleTicks = OmniConfig.get().settleTicks;
+            if (s.phase() == ContainerSession.Phase.FAILED || s.phase() == ContainerSession.Phase.CLOSED) {
+                s.abort(mc);
+                session = null;
+                settling = false;
+                continue;
             }
-        } else if (s.phase() == ContainerSession.Phase.FAILED || s.phase() == ContainerSession.Phase.CLOSED) {
-            s.abort(mc);
-            session = null;
-            settling = false;
+            return false;
         }
-        return false;
     }
 
     private void planTakeClicks(ContainerSession s) {
@@ -640,7 +680,11 @@ public final class StorageService {
     }
 
     public void requestCraft(Minecraft mc, RecipeEntry entry, boolean max) {
-        if (mode != Mode.IDLE || entry == null || mc.player == null) return;
+        if (entry == null || mc.player == null) return;
+        if (mode != Mode.IDLE) {
+            pendingRequests.add(() -> requestCraft(mc, entry, max));
+            return;
+        }
         if (!quickShulker || craftingTablePos == null) {
             status = "需要快捷潜影盒与附近的工作台";
             return;
@@ -664,7 +708,6 @@ public final class StorageService {
     }
 
     private void tickCraft(Minecraft mc) {
-        if (mc.player.isShiftKeyDown()) return;
         switch (craftStep) {
             case 0 -> tickCraftCollect(mc);
             case 1 -> tickCraftOpenTable(mc);
@@ -704,6 +747,7 @@ public final class StorageService {
 
     private void tickCraftOpenTable(Minecraft mc) {
         if (session == null) {
+            if (mc.player.isShiftKeyDown()) return;
             detectCraftingTable(mc);
             BlockPos table = craftingTablePos;
             if (table == null) {
@@ -769,7 +813,12 @@ public final class StorageService {
 
     /** 把玩家背包某个槽位（或全部同类物品）存入附近容器。invIndex 为背包索引 0-35。 */
     public void requestDeposit(Minecraft mc, int invIndex, ItemStack reference, int amount, boolean all) {
-        if (mode != Mode.IDLE || reference == null || reference.isEmpty() || mc.player == null) return;
+        if (reference == null || reference.isEmpty() || mc.player == null) return;
+        if (mode != Mode.IDLE) {
+            ItemStack refCopy = reference.copy();
+            pendingRequests.add(() -> requestDeposit(mc, invIndex, refCopy, amount, all));
+            return;
+        }
         if (snapshots.isEmpty()) {
             status = "没有可存入的容器";
             return;
@@ -819,47 +868,58 @@ public final class StorageService {
 
     /** 驱动存入子任务，完成时返回 true。 */
     private boolean depositStep(Minecraft mc) {
-        if (mc.player.isShiftKeyDown()) return false;
-        if (session == null) {
-            if (depositRemaining <= 0) return true;
-            BlockPos next = depositQueue.poll();
-            if (next == null) return true;
-            session = new ContainerSession(next, sessionTimeoutMs());
-            session.start(mc);
-            clicks.clear();
-            settling = false;
-            settleTicks = 0;
-            depositBefore = 0;
-            return false;
-        }
-        ContainerSession s = session;
-        if (s.phase() == ContainerSession.Phase.SYNCED) {
-            if (settling) {
-                if (--settleTicks <= 0) finishDepositContainer(mc, s);
-                return false;
-            }
-            if (clicks.isEmpty()) {
-                planDepositClicks(s);
-                if (clicks.isEmpty()) {
-                    finishDepositContainer(mc, s);
+        while (true) {
+            if (session == null) {
+                if (depositRemaining <= 0) return true;
+                BlockPos next = depositQueue.poll();
+                if (next == null) return true;
+                if (mc.player.isShiftKeyDown()) {
+                    depositQueue.addFirst(next);
                     return false;
                 }
+                session = new ContainerSession(next, sessionTimeoutMs());
+                session.start(mc);
+                clicks.clear();
+                settling = false;
+                settleTicks = 0;
+                depositBefore = 0;
+                return false;
             }
-            int budget = CLICKS_PER_TICK;
-            while (budget-- > 0 && !clicks.isEmpty()) {
-                Click c = clicks.poll();
-                mc.gameMode.handleContainerInput(s.menu().containerId, c.slot(), c.button(), c.input(), mc.player);
+            ContainerSession s = session;
+            if (s.phase() == ContainerSession.Phase.SYNCED) {
+                if (settling) {
+                    if (--settleTicks <= 0) {
+                        finishDepositContainer(mc, s);
+                        continue;
+                    }
+                    return false;
+                }
+                if (clicks.isEmpty()) {
+                    planDepositClicks(s);
+                    if (clicks.isEmpty()) {
+                        finishDepositContainer(mc, s);
+                        continue;
+                    }
+                }
+                int budget = CLICKS_PER_TICK;
+                while (budget-- > 0 && !clicks.isEmpty()) {
+                    Click c = clicks.poll();
+                    mc.gameMode.handleContainerInput(s.menu().containerId, c.slot(), c.button(), c.input(), mc.player);
+                }
+                if (clicks.isEmpty()) {
+                    settling = true;
+                    settleTicks = OmniConfig.get().settleTicks;
+                }
+                return false;
             }
-            if (clicks.isEmpty()) {
-                settling = true;
-                settleTicks = OmniConfig.get().settleTicks;
+            if (s.phase() == ContainerSession.Phase.FAILED || s.phase() == ContainerSession.Phase.CLOSED) {
+                s.abort(mc);
+                session = null;
+                settling = false;
+                continue;
             }
-        } else if (s.phase() == ContainerSession.Phase.FAILED || s.phase() == ContainerSession.Phase.CLOSED) {
-            s.abort(mc);
-            session = null;
-            settling = false;
+            return false;
         }
-        return false;
     }
 
     private static int menuSlotForInventoryIndex(int containerSlots, int invIndex) {
@@ -1005,7 +1065,11 @@ public final class StorageService {
 
     /** 从终端拿物品：all=true 直接放进背包；否则先拿进背包，再"拿到鼠标上"（像背包里拾起一样）。 */
     public void requestTakeToCursor(Minecraft mc, Item item, int amount, boolean all) {
-        if (mode != Mode.IDLE || item == null || mc.player == null) return;
+        if (item == null || mc.player == null) return;
+        if (mode != Mode.IDLE) {
+            pendingRequests.add(() -> requestTakeToCursor(mc, item, amount, all));
+            return;
+        }
         if (isCarrying(mc)) returnCarriedToInventory(mc);
         if (all) {
             beginTake(mc, item, Long.MAX_VALUE, true);

@@ -21,7 +21,7 @@ Minecraft Java 版 **26.1.2** 的 **Fabric 客户端模组**：扫描附近容�
   "guiOffsetY": 0,
   "gridColumns": 9,
   "gridRows": 5,
-  "scanRadius": 16.0,
+  "scanRadius": 0.0,
   "respectInteractionRange": true,
   "rescanOnOpen": false,
   "openTimeoutMs": 600,
@@ -36,8 +36,8 @@ Minecraft Java 版 **26.1.2** 的 **Fabric 客户端模组**：扫描附近容�
 |---|---|
 | `guiOffsetX` / `guiOffsetY` | 面板相对屏幕中心的偏移（GUI 像素，可正可负），用于微调界面位置 |
 | `gridColumns` / `gridRows` | 物品网格列数（5-12）与行数（3-8），面板尺寸随之变化 |
-| `scanRadius` | 扫描半径上限（方块，2-64），默认 16 |
-| `respectInteractionRange` | true（默认）：扫描半径不超过玩家交互距离（原版约 4.5 格）；false：直接按 scanRadius 尝试（需要客户端/服务端允许更远交互） |
+| `scanRadius` | 扫描半径上限（方块，0-64）。**0（默认）= 与交互距离同步**；>0 时作为交互距离内的额外上限 |
+| `respectInteractionRange` | true（默认）：只扫描服务端会接受交互的容器（与服务端 UseItemOn 校验一致：`blockInteractionRange + 1.0`，改手长/交互距离后自动跟随）；false：忽略交互距离，只按 scanRadius 尝试（scanRadius=0 时仍跟随交互距离） |
 | `rescanOnOpen` | true：每次打开终端都重新遍历容器；false（默认）：用上次缓存，点"重新扫描"才刷新 |
 | `openTimeoutMs` | 打开单个容器的超时（毫秒，200-5000，默认 600），网络卡顿时可调大 |
 | `showInventory` | 是否显示底部背包面板 |

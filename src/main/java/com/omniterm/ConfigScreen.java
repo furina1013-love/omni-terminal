@@ -50,13 +50,13 @@ public final class ConfigScreen extends Screen {
                 d -> { OmniConfig c = OmniConfig.get(); c.gridColumns = clamp(c.gridColumns + d, 5, 12); OmniConfig.save(); }));
         rows.add(new Row("网格行数", () -> String.valueOf(OmniConfig.get().gridRows), false,
                 d -> { OmniConfig c = OmniConfig.get(); c.gridRows = clamp(c.gridRows + d, 3, 8); OmniConfig.save(); }));
-        rows.add(new Row("扫描半径", () -> String.valueOf((int) OmniConfig.get().scanRadius), false,
-                d -> { OmniConfig c = OmniConfig.get(); c.scanRadius = clamp((int) c.scanRadius + d, 2, 64); OmniConfig.save(); }));
+        rows.add(new Row("扫描半径(0=跟随)", () -> String.valueOf((int) OmniConfig.get().scanRadius), false,
+                d -> { OmniConfig c = OmniConfig.get(); c.scanRadius = clamp((int) c.scanRadius + d, 0, 64); OmniConfig.save(); }));
         rows.add(new Row("打开超时(ms)", () -> String.valueOf(OmniConfig.get().openTimeoutMs), false,
                 d -> { OmniConfig c = OmniConfig.get(); c.openTimeoutMs = clamp(c.openTimeoutMs + d * 100, 200, 5000); OmniConfig.save(); }));
         rows.add(new Row("点击结算(tick)", () -> String.valueOf(OmniConfig.get().settleTicks), false,
                 d -> { OmniConfig c = OmniConfig.get(); c.settleTicks = clamp(c.settleTicks + d, 0, 10); OmniConfig.save(); }));
-        rows.add(new Row("扫描受交互距离限制", () -> OmniConfig.get().respectInteractionRange ? "开" : "关", true,
+        rows.add(new Row("只扫可交互的容器", () -> OmniConfig.get().respectInteractionRange ? "开" : "关", true,
                 d -> { OmniConfig c = OmniConfig.get(); c.respectInteractionRange = !c.respectInteractionRange; OmniConfig.save(); }));
         rows.add(new Row("打开终端时重新扫描", () -> OmniConfig.get().rescanOnOpen ? "开" : "关", true,
                 d -> { OmniConfig c = OmniConfig.get(); c.rescanOnOpen = !c.rescanOnOpen; OmniConfig.save(); }));
