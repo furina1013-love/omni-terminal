@@ -39,6 +39,8 @@ public final class OmniConfig {
     public boolean craftOutputToContainer = false;
     /** 容器点击后等待服务端确认的 tick 数（0-10），网络延迟高时可调大。 */
     public int settleTicks = 2;
+    /** 是否与 Chest Tracker（箱子追踪）共享缓存：开启后扫描优先读取其记忆，扫描/拿取/存入的新内容也会写回。需安装 chesttracker 模组。 */
+    public boolean shareChestTrackerCache = false;
 
     public static OmniConfig get() {
         return instance;

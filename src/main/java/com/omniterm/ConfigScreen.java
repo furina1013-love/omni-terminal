@@ -66,6 +66,8 @@ public final class ConfigScreen extends Screen {
                 d -> { OmniConfig c = OmniConfig.get(); c.showCraftingTab = !c.showCraftingTab; OmniConfig.save(); }));
         rows.add(new Row("合成成品进容器", () -> OmniConfig.get().craftOutputToContainer ? "开" : "关", true,
                 d -> { OmniConfig c = OmniConfig.get(); c.craftOutputToContainer = !c.craftOutputToContainer; OmniConfig.save(); }));
+        rows.add(new Row("与箱子追踪共享缓存", () -> OmniConfig.get().shareChestTrackerCache ? "开" : "关", true,
+                d -> { OmniConfig c = OmniConfig.get(); c.shareChestTrackerCache = !c.shareChestTrackerCache; OmniConfig.save(); }));
 
         panelH = 34 + rows.size() * ROW_H + 30;
         left = (width - PANEL_W) / 2;

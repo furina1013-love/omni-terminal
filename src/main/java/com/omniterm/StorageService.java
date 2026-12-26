@@ -281,11 +281,24 @@ public final class StorageService {
         recipes = new ArrayList<>();
         recipeGroups = new ArrayList<>();
         List<BlockPos> candidates = findContainers(mc);
-        pendingScan = new ArrayDeque<>(candidates);
+        pendingScan = new ArrayDeque<>();
+        boolean share = shareChestTracker();
+        for (BlockPos pos : candidates) {
+            if (share) {
+                List<ItemStack> cached = ChestTrackerBridge.readMemory(mc, pos);
+                if (cached != null) {
+                    snapshots.put(pos, new Snapshot(pos, cached,
+                            mc.level.getBlockState(pos).getBlock().getName().getString()));
+                    continue;
+                }
+            }
+            pendingScan.add(pos);
+        }
         scanTotal = candidates.size();
-        scanProgress = 0;
-        status = "扫描中 0/" + scanTotal;
+        scanProgress = candidates.size() - pendingScan.size();
+        status = "扫描中 " + scanProgress + "/" + scanTotal;
         detectCraftingTable(mc);
+        rebuildItems();
         rebuildRecipes(mc);
         mode = Mode.SCANNING;
     }
@@ -375,7 +388,9 @@ public final class StorageService {
             }
             ContainerSession s = session;
             if (s.phase() == ContainerSession.Phase.SYNCED) {
-                snapshots.put(s.pos(), snapshotFromMenu(mc, s, s.menu()));
+                Snapshot snap = snapshotFromMenu(mc, s, s.menu());
+                snapshots.put(s.pos(), snap);
+                if (snap != null && shareChestTracker()) ChestTrackerBridge.writeMemory(mc, s.pos(), snap.slots());
                 s.close(mc);
                 session = null;
                 scanProgress++;
@@ -600,7 +615,10 @@ public final class StorageService {
             takeRemaining = Math.max(0, takeRemaining - moved);
             if (moved <= 0 && takeBefore > 0) takeFull = true;
             Snapshot snap = snapshotFromMenu(mc, s, menu);
-            if (snap != null) snapshots.put(s.pos(), snap);
+            if (snap != null) {
+                snapshots.put(s.pos(), snap);
+                if (shareChestTracker()) ChestTrackerBridge.writeMemory(mc, s.pos(), snap.slots());
+            }
         }
         s.close(mc);
         session = null;
@@ -705,6 +723,34 @@ public final class StorageService {
         return plan;
     }
 
+    /** 用现有库存（附近容器 + 背包）最多能合成多少次，上限 64。 */
+    public int maxCraftable(Minecraft mc, RecipeEntry entry) {
+        if (mc.player == null) return 0;
+        return maxCrafts(entry.requirements(), availableItems(mc));
+    }
+
+    private static int maxCrafts(List<Ingredient> reqs, Map<Item, Long> available) {
+        long total = 0;
+        for (long v : available.values()) total += v;
+        int hi = (int) Math.min(64L, total / Math.max(1, reqs.size()));
+        int lo = 0;
+        while (lo < hi) {
+            int mid = (lo + hi + 1) / 2;
+            if (planIngredients(repeat(reqs, mid), available) != null) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        return lo;
+    }
+
+    private static List<Ingredient> repeat(List<Ingredient> reqs, int times) {
+        List<Ingredient> out = new ArrayList<>(reqs.size() * times);
+        for (int i = 0; i < times; i++) out.addAll(reqs);
+        return out;
+    }
+
     public void requestCraft(Minecraft mc, RecipeEntry entry, boolean max) {
         if (entry == null || mc.player == null) return;
         if (mode != Mode.IDLE) {
@@ -715,7 +761,13 @@ public final class StorageService {
             status = "需要快捷潜影盒与附近的工作台";
             return;
         }
-        Map<Item, Integer> plan = planIngredients(entry.requirements(), availableItems(mc));
+        Map<Item, Long> available = availableItems(mc);
+        int crafts = max ? maxCrafts(entry.requirements(), available) : 1;
+        if (crafts <= 0) {
+            status = "材料不足";
+            return;
+        }
+        Map<Item, Integer> plan = planIngredients(repeat(entry.requirements(), crafts), available);
         if (plan == null) {
             status = "材料不足";
             return;
@@ -1053,7 +1105,10 @@ public final class StorageService {
             depositMoved += moved;
             depositRemaining = Math.max(0, depositRemaining - moved);
             Snapshot snap = snapshotFromMenu(mc, s, menu);
-            if (snap != null) snapshots.put(s.pos(), snap);
+            if (snap != null) {
+                snapshots.put(s.pos(), snap);
+                if (shareChestTracker()) ChestTrackerBridge.writeMemory(mc, s.pos(), snap.slots());
+            }
         }
         s.close(mc);
         session = null;
@@ -1070,6 +1125,10 @@ public final class StorageService {
             if (!st.isEmpty() && ItemStack.isSameItemSameComponents(st, ref)) n += st.getCount();
         }
         return n;
+    }
+
+    private static boolean shareChestTracker() {
+        return OmniConfig.get().shareChestTrackerCache && FabricLoader.getInstance().isModLoaded("chesttracker");
     }
 
     // ------------------------------------------------------------------ 背包光标交互（像原版背包一样在鼠标上拿着物品）

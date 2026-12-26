@@ -20,6 +20,8 @@ repositories {
     maven { url = 'https://maven.terraformersmc.com/releases/' }
     // 可选：JEI（仅编译期依赖，提供终端界面的配方/用途查看；不随模组分发）
     maven { url = 'https://maven.blamejared.com' }
+    // 可选：Chest Tracker（箱子追踪）共享缓存（仅编译期依赖）
+    maven { url = 'https://api.modrinth.com/maven' }
 }
 
 dependencies {
@@ -32,6 +34,7 @@ dependencies {
     implementation "net.fabricmc.fabric-api:fabric-api:0.155.5+26.1.2"
     compileOnly "com.terraformersmc:modmenu:18.0.2"
     compileOnly "mezz.jei:jei-26.1.2-fabric:29.54.0.123"
+    compileOnly "maven.modrinth:chest-tracker-port:2.8.4+26.1.2"
 }
 
 processResources {

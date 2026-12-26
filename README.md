@@ -29,7 +29,8 @@ Minecraft Java 版 **26.1.2** 的 **Fabric 客户端模组**：扫描附近容�
   "showInventory": true,
   "showCraftingTab": true,
   "craftOutputToContainer": false,
-  "settleTicks": 2
+  "settleTicks": 2,
+  "shareChestTrackerCache": false
 }
 ```
 
@@ -45,6 +46,7 @@ Minecraft Java 版 **26.1.2** 的 **Fabric 客户端模组**：扫描附近容�
 | `showCraftingTab` | 是否显示合成页签 |
 | `craftOutputToContainer` | 合成成品去向：false（默认）放进背包，true 自动存入附近容器（合成页也有同名开关按钮） |
 | `settleTicks` | 容器点击后等待服务端确认的 tick 数（0-10，默认 2），延迟高可调大 |
+| `shareChestTrackerCache` | 是否与 [Chest Tracker（箱子追踪）](https://modrinth.com/mod/chest-tracker-port) 共享缓存（默认 false）：开启后扫描优先用它的记忆库，读到的新内容也会写回；需安装 chesttracker 模组 |
 
 > **配置模组兼容性**：配置文件是独立的 `config/omni-terminal.json`，不依赖 Cloth Config / YACL 等配置库，也不会与它们冲突（它们各自管理自己的配置文件）。安装 [Mod Menu](https://modrinth.com/mod/modmenu) 后，本模组会在模组列表显示"配置"按钮，提供游戏内配置界面；未安装 Mod Menu 时不影响任何功能。
 
@@ -60,7 +62,7 @@ Minecraft Java 版 **26.1.2** 的 **Fabric 客户端模组**：扫描附近容�
 | 右键背包槽位（空手） | 拾起半组到鼠标上 |
 | 左键背包槽位（手上有物品） | 放下全部 / 合并 / 交换 |
 | 右键背包槽位（手上有物品） | 放下 1 个 |
-| Shift + 左键背包槽位（空手） | 把背包里所有同类物品存入附近容器 |
+| Shift + 左键背包槽位（空手） | 把这一组物品存入附近容器 |
 | Shift + 拖动（背包槽位） | 滑过的物品逐个存入附近容器 |
 | Shift + 拖动（终端物品网格） | 滑过的物品全部拿进背包 |
 | 拖动（手上有物品，背包槽位） | 每个滑过的槽位放 1 个 |

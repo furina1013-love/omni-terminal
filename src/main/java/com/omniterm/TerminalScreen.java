@@ -9,12 +9,14 @@ import java.util.Map;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.core.Holder;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
+import org.lwjgl.glfw.GLFW;
 
 /**
  * AE2 风格的全息终端界面。
@@ -28,7 +30,7 @@ public final class TerminalScreen extends Screen {
     private static final int INFO_W = 150;
     private static final int TOP_AREA = 44;
     private static final int HELP_AREA = 18;
-    private static final int MIN_PANEL_H = 272;
+    private static final int MIN_PANEL_H = 290;
 
     private final StorageService service = StorageService.get();
     private final OmniConfig cfg = OmniConfig.get();
@@ -41,6 +43,8 @@ public final class TerminalScreen extends Screen {
     private boolean dragging;
     private boolean dragShift;
     private int lastDragKey = -1;
+    private double lastMouseX = -1;
+    private double lastMouseY = -1;
 
     private int left;
     private int top;
@@ -101,19 +105,18 @@ public final class TerminalScreen extends Screen {
         refreshX = infoX;
         refreshY = top + panelH - HELP_AREA - 16;
         craftOnceX = infoX;
-        craftOnceY = gridY + 158;
+        craftOnceY = gridY + 166;
         craftAllX = infoX + 70;
         switchX = infoX + 86;
         switchY = gridY + 84;
         outputX = infoX;
-        outputY = gridY + 174;
+        outputY = gridY + 182;
 
         searchBox = new EditBox(font, gridX, top + 24, gridW, 14, Component.literal("搜索"));
         searchBox.setHint(Component.literal("搜索物品 / 配方..."));
         searchBox.setMaxLength(50);
         searchBox.setResponder(s -> scroll = 0);
         addRenderableWidget(searchBox);
-        setInitialFocus(searchBox);
     }
 
     private String query() {
@@ -136,6 +139,8 @@ public final class TerminalScreen extends Screen {
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor gg, int mouseX, int mouseY, float delta) {
+        lastMouseX = mouseX;
+        lastMouseY = mouseY;
         gg.fill(left, top, left + panelW, top + panelH, 0xF012161C);
         gg.outline(left, top, panelW, panelH, 0xFF3E7CB8);
         gg.text(font, Component.literal("OMNI TERMINAL · 全息终端"), gridX, top + 8, 0xFF8FD3FF);
@@ -209,7 +214,8 @@ public final class TerminalScreen extends Screen {
             gg.text(font, Component.literal("背包操作"), infoX, gridY + 76, 0xFF9CDCFE);
             gg.text(font, Component.literal("左键 拾起 / 放下"), infoX, gridY + 88, 0xFFB0B8C4);
             gg.text(font, Component.literal("右键 半组 / 放 1 个"), infoX, gridY + 100, 0xFFB0B8C4);
-            gg.text(font, Component.literal("Shift 存入全部"), infoX, gridY + 112, 0xFFB0B8C4);
+            gg.text(font, Component.literal("Shift 存入这一组"), infoX, gridY + 112, 0xFFB0B8C4);
+            gg.text(font, Component.literal("悬停 R/U 看 JEI"), infoX, gridY + 124, 0xFFB0B8C4);
         }
 
         boolean hoverRefresh = inRect(mouseX, mouseY, refreshX, refreshY, 76, 14);
@@ -227,7 +233,7 @@ public final class TerminalScreen extends Screen {
             }
         }
 
-        gg.text(font, Component.literal("物品: 左键 拿到鼠标 · 右键 1 个 · Shift 全部进背包 | 背包: 点击拾取/放下 · Shift 存入全部"),
+        gg.text(font, Component.literal("物品: 左键 拿到鼠标 · 右键 1 个 · Shift 全部进背包 | 背包: 点击拾取/放下 · Shift 存入这一组"),
                 gridX, top + panelH - 13, 0xFF8A96A8);
 
         super.extractRenderState(gg, mouseX, mouseY, delta);
@@ -323,9 +329,11 @@ public final class TerminalScreen extends Screen {
                     hv >= needs.get(i) ? 0xFF7FD17F : 0xFFD17F7F);
             line++;
         }
-        if (groups.size() > 3) {
-            gg.text(font, Component.literal("… 共 " + groups.size() + " 种材料"), infoX, gridY + 122 + line * 10, 0xFFB0B8C4);
-        }
+        int maxCraft = service.maxCraftable(minecraft, variant);
+        String craftable = "可合成 " + maxCraft + " 次";
+        if (groups.size() > 3) craftable = "…共" + groups.size() + "种 · " + craftable;
+        gg.text(font, Component.literal(trim(craftable, INFO_W)), infoX, gridY + 152,
+                maxCraft > 0 ? 0xFF7FD17F : 0xFFD17F7F);
         drawButton(gg, craftOnceX, craftOnceY, 66, 14, "合成一次",
                 inRect(mouseX, mouseY, craftOnceX, craftOnceY, 66, 14), variant.craftable());
         drawButton(gg, craftAllX, craftOnceY, 80, 14, "合成全部",
@@ -463,7 +471,7 @@ public final class TerminalScreen extends Screen {
             int col = (int) Math.floor((mx - gridX) / CELL);
             int row = (int) Math.floor((my - gridY) / CELL);
             int idx = scroll * cols + row * cols + col;
-            if (searchBox != null) setFocused(searchBox);
+            setFocused(null);
             dragging = true;
             dragShift = shift;
             lastDragKey = -1;
@@ -495,11 +503,11 @@ public final class TerminalScreen extends Screen {
                 service.cursorClick(minecraft, invIdx, button == 1 ? 1 : 0);
             } else if (shift) {
                 ItemStack st = minecraft.player.getInventory().getItem(invIdx);
-                if (!st.isEmpty()) service.requestDeposit(minecraft, invIdx, st, st.getCount(), true);
+                if (!st.isEmpty()) service.requestDeposit(minecraft, invIdx, st, st.getCount(), false);
             } else {
                 service.cursorClick(minecraft, invIdx, button == 1 ? 1 : 0);
             }
-            if (searchBox != null) setFocused(searchBox);
+            setFocused(null);
             return true;
         }
         return super.mouseClicked(event, doubleClick);
@@ -584,6 +592,27 @@ public final class TerminalScreen extends Screen {
             return true;
         }
         return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
+    }
+
+    @Override
+    public void mouseMoved(double x, double y) {
+        lastMouseX = x;
+        lastMouseY = y;
+        super.mouseMoved(x, y);
+    }
+
+    @Override
+    public boolean keyPressed(KeyEvent event) {
+        if (event.key() == GLFW.GLFW_KEY_ENTER || event.key() == GLFW.GLFW_KEY_KP_ENTER) {
+            if (searchBox != null && searchBox.isFocused()) {
+                setFocused(null);
+                return true;
+            }
+        }
+        if (OmniTerminal.jeiLoaded && (searchBox == null || !searchBox.isFocused())) {
+            if (JeiBridge.handleKey(minecraft, event, lastMouseX, lastMouseY)) return true;
+        }
+        return super.keyPressed(event);
     }
 
     @Override

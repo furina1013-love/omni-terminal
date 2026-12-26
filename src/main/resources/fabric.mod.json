@@ -27,6 +27,7 @@
   "suggests": {
     "quickshulker": "*",
     "modmenu": "*",
-    "jei": "*"
+    "jei": "*",
+    "chesttracker": "*"
   }
 }
