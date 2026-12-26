@@ -45,6 +45,8 @@ public final class TerminalScreen extends Screen {
     private int lastDragKey = -1;
     private double lastMouseX = -1;
     private double lastMouseY = -1;
+    private boolean openingChild;
+    private String savedQuery = "";
 
     private int left;
     private int top;
@@ -117,6 +119,9 @@ public final class TerminalScreen extends Screen {
         searchBox.setMaxLength(50);
         searchBox.setResponder(s -> scroll = 0);
         addRenderableWidget(searchBox);
+        if (savedQuery != null && !savedQuery.isEmpty()) {
+            searchBox.setValue(savedQuery);
+        }
     }
 
     private String query() {
@@ -233,8 +238,10 @@ public final class TerminalScreen extends Screen {
             }
         }
 
-        gg.text(font, Component.literal("物品: 左键 拿到鼠标 · 右键 1 个 · Shift 全部进背包 | 背包: 点击拾取/放下 · Shift 存入这一组"),
-                gridX, top + panelH - 13, 0xFF8A96A8);
+        String help = showCraft
+                ? "合成: 点配方选择 · 切换配方 · 点材料图标设置优先/禁用变种 | 合成一次 / 合成全部"
+                : "物品: 左键 拿到鼠标 · 右键 1 个 · Shift 全部进背包 | 背包: 点击拾取/放下 · Shift 存入这一组";
+        gg.text(font, Component.literal(help), gridX, top + panelH - 13, 0xFF8A96A8);
 
         super.extractRenderState(gg, mouseX, mouseY, delta);
 
@@ -249,6 +256,26 @@ public final class TerminalScreen extends Screen {
                 }
             }
         }
+    }
+
+    private record CraftGroup(List<Holder<Item>> opts, int need) {}
+
+    private static List<CraftGroup> craftGroups(StorageService.RecipeEntry variant) {
+        List<CraftGroup> groups = new ArrayList<>();
+        for (Ingredient ing : variant.requirements()) {
+            List<Holder<Item>> opts = ing.items().toList();
+            if (opts.isEmpty()) continue;
+            int found = -1;
+            for (int i = 0; i < groups.size(); i++) {
+                if (sameOptions(groups.get(i).opts(), opts)) {
+                    found = i;
+                    break;
+                }
+            }
+            if (found >= 0) groups.set(found, new CraftGroup(groups.get(found).opts(), groups.get(found).need() + 1));
+            else groups.add(new CraftGroup(opts, 1));
+        }
+        return groups;
     }
 
     private void renderCraftInfo(GuiGraphicsExtractor gg, int mouseX, int mouseY) {
@@ -266,42 +293,25 @@ public final class TerminalScreen extends Screen {
             drawButton(gg, switchX, switchY, 64, 13, "切换配方", inRect(mouseX, mouseY, switchX, switchY, 64, 13), true);
         }
         Map<Item, Long> have = service.availableItems(minecraft);
-        // 把"可互相替换"的材料合并成一种（如任意木板），显示可选种类与合计已有数量
-        List<List<Holder<Item>>> groups = new ArrayList<>();
-        List<Integer> needs = new ArrayList<>();
-        for (Ingredient ing : variant.requirements()) {
-            List<Holder<Item>> opts = ing.items().toList();
-            if (opts.isEmpty()) continue;
-            int found = -1;
-            for (int i = 0; i < groups.size(); i++) {
-                if (sameOptions(groups.get(i), opts)) {
-                    found = i;
-                    break;
-                }
-            }
-            if (found >= 0) needs.set(found, needs.get(found) + 1);
-            else {
-                groups.add(opts);
-                needs.add(1);
-            }
-        }
+        List<CraftGroup> groups = craftGroups(variant);
         int ix = infoX;
         int shown = 0;
         for (int i = 0; i < groups.size() && shown < 8; i++) {
-            List<Holder<Item>> opts = groups.get(i);
+            CraftGroup grp = groups.get(i);
+            List<Holder<Item>> ord = CraftPrefs.ordered(grp.opts());
             long hv = 0;
-            for (Holder<Item> h : opts) hv += have.getOrDefault(h.value(), 0L);
-            ItemStack icon = pickIcon(opts, have);
+            for (Holder<Item> h : ord) hv += have.getOrDefault(h.value(), 0L);
+            ItemStack icon = ord.isEmpty() ? new ItemStack(grp.opts().get(0).value()) : pickIcon(ord, have);
             int iy = gridY + 104;
             gg.fill(ix, iy, ix + CELL, iy + CELL, 0xFF1B2430);
             gg.outline(ix, iy, CELL, CELL, 0xFF2A3644);
             gg.item(icon, ix + 1, iy + 1);
-            String c = countText(needs.get(i));
+            String c = countText(grp.need());
             gg.text(font, c, ix + CELL - 1 - font.width(c), iy + CELL - 9, 0xFFFFFFFF, true);
             if (inRect(mouseX, mouseY, ix, iy, CELL, CELL)) {
-                StringBuilder sb = new StringBuilder("需要 ").append(needs.get(i)).append("，已有 ").append(hv).append("；可用: ");
+                StringBuilder sb = new StringBuilder("需要 ").append(grp.need()).append("，已有 ").append(hv).append("；可用: ");
                 int n = 0;
-                for (Holder<Item> h : opts) {
+                for (Holder<Item> h : ord) {
                     if (n >= 6) {
                         sb.append("…");
                         break;
@@ -311,6 +321,10 @@ public final class TerminalScreen extends Screen {
                             .append("(").append(have.getOrDefault(h.value(), 0L)).append(")");
                     n++;
                 }
+                if (ord.isEmpty()) sb.append("全部禁用");
+                int disabled = grp.opts().size() - ord.size();
+                if (disabled > 0 && !ord.isEmpty()) sb.append("（已禁用 ").append(disabled).append(" 种）");
+                sb.append("\n点击设置优先/禁用");
                 gg.setTooltipForNextFrame(Component.literal(sb.toString()), mouseX, mouseY);
             }
             ix += CELL;
@@ -318,15 +332,21 @@ public final class TerminalScreen extends Screen {
         }
         int line = 0;
         for (int i = 0; i < groups.size() && line < 3; i++) {
-            List<Holder<Item>> opts = groups.get(i);
+            CraftGroup grp = groups.get(i);
+            List<Holder<Item>> ord = CraftPrefs.ordered(grp.opts());
             long hv = 0;
-            for (Holder<Item> h : opts) hv += have.getOrDefault(h.value(), 0L);
-            ItemStack icon = pickIcon(opts, have);
-            String name = trim(icon.getHoverName().getString(), 60);
-            if (opts.size() > 1) name = name + "等" + opts.size() + "种";
-            String txt = name + " 需" + needs.get(i) + " 有" + hv;
+            for (Holder<Item> h : ord) hv += have.getOrDefault(h.value(), 0L);
+            String name;
+            if (ord.isEmpty()) {
+                name = "材料全部禁用";
+            } else {
+                ItemStack icon = pickIcon(ord, have);
+                name = trim(icon.getHoverName().getString(), 56);
+                if (ord.size() > 1) name = name + "等" + ord.size() + "种";
+            }
+            String txt = name + " 需" + grp.need() + " 有" + hv;
             gg.text(font, Component.literal(trim(txt, INFO_W)), infoX, gridY + 122 + line * 10,
-                    hv >= needs.get(i) ? 0xFF7FD17F : 0xFFD17F7F);
+                    hv >= grp.need() ? 0xFF7FD17F : 0xFFD17F7F);
             line++;
         }
         int maxCraft = service.maxCraftable(minecraft, variant);
@@ -465,6 +485,15 @@ public final class TerminalScreen extends Screen {
             if (g != null && g.variants().size() > 1 && inRect(mx, my, switchX, switchY, 64, 13)) {
                 selectedVariant = (selectedVariant + 1) % g.variants().size();
                 return true;
+            }
+            if (variant != null && my >= gridY + 104 && my < gridY + 104 + CELL
+                    && mx >= infoX && mx < infoX + 8 * CELL) {
+                List<CraftGroup> groups = craftGroups(variant);
+                int gi = (int) ((mx - infoX) / CELL);
+                if (gi >= 0 && gi < groups.size()) {
+                    openIngredientEditor(groups.get(gi).opts());
+                    return true;
+                }
             }
         }
         if (mx >= gridX && mx < gridX + gridW && my >= gridY && my < gridY + gridH) {
@@ -624,9 +653,20 @@ public final class TerminalScreen extends Screen {
     public void removed() {
         pendingActions.clear();
         dragging = false;
+        if (openingChild) {
+            openingChild = false;
+            super.removed();
+            return;
+        }
         service.cancel(minecraft);
         if (minecraft != null && minecraft.player != null) service.returnCarriedToInventory(minecraft);
         super.removed();
+    }
+
+    private void openIngredientEditor(List<Holder<Item>> opts) {
+        savedQuery = searchBox != null ? searchBox.getValue() : "";
+        openingChild = true;
+        minecraft.setScreen(new IngredientScreen(this, opts));
     }
     // ------------------------------------------------------------------ JEI 集成用的公开访问器
 

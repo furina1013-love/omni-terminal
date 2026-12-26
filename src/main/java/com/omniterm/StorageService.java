@@ -708,7 +708,7 @@ public final class StorageService {
         Map<Item, Integer> plan = new LinkedHashMap<>();
         for (Ingredient ing : reqs) {
             boolean found = false;
-            for (Holder<Item> h : ing.items().toList()) {
+            for (Holder<Item> h : CraftPrefs.ordered(ing.items().toList())) {
                 Item it = h.value();
                 long c = left.getOrDefault(it, 0L);
                 if (c > 0) {

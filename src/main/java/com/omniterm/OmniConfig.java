@@ -3,6 +3,9 @@ package com.omniterm;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import java.io.Reader;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -39,6 +42,10 @@ public final class OmniConfig {
     public boolean craftOutputToContainer = false;
     /** 容器点击后等待服务端确认的 tick 数（0-10），网络延迟高时可调大。 */
     public int settleTicks = 2;
+    /** 合成材料变种偏好：key = 可替换材料组的物品 id 列表，value = 优先使用的物品 id 顺序。 */
+    public Map<String, List<String>> craftPreferences = new LinkedHashMap<>();
+    /** 合成时禁用的材料变种：key 同上，value = 禁用的物品 id 列表。 */
+    public Map<String, List<String>> craftDisabled = new LinkedHashMap<>();
     /** 是否与 Chest Tracker（箱子追踪）共享缓存：开启后扫描优先读取其记忆，扫描/拿取/存入的新内容也会写回。需安装 chesttracker 模组。 */
     public boolean shareChestTrackerCache = false;
 
@@ -78,6 +85,8 @@ public final class OmniConfig {
         scanRadius = Math.max(0.0, Math.min(64.0, scanRadius));
         openTimeoutMs = Math.max(200, Math.min(5000, openTimeoutMs));
         settleTicks = Math.max(0, Math.min(10, settleTicks));
+        if (craftPreferences == null) craftPreferences = new LinkedHashMap<>();
+        if (craftDisabled == null) craftDisabled = new LinkedHashMap<>();
     }
 
     /** 把当前配置写回 config/omni-terminal.json（Mod Menu 配置界面修改后调用）。 */
