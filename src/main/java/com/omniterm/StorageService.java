@@ -55,9 +55,10 @@ public final class StorageService {
     public record Snapshot(BlockPos pos, List<ItemStack> slots, String label) {}
     public record ItemEntry(Item item, Component name, ItemStack icon, long total, int containers) {}
     public record RecipeEntry(RecipeDisplayId id, ItemStack result, List<Ingredient> requirements, boolean craftable) {}
+    public record RecipeGroup(ItemStack result, List<RecipeEntry> variants) {}
     private record Click(int slot, int button, ContainerInput input) {}
 
-    private static final int SESSION_TIMEOUT_MS = 1500;
+    private static int sessionTimeoutMs() { return OmniConfig.get().openTimeoutMs; }
     private static final int CLICKS_PER_TICK = 8;
     private static final int SETTLE_TICKS = 5;
 
@@ -69,6 +70,7 @@ public final class StorageService {
     private final Map<BlockPos, Snapshot> snapshots = new LinkedHashMap<>();
     private final List<ItemEntry> items = new ArrayList<>();
     private List<RecipeEntry> recipes = new ArrayList<>();
+    private List<RecipeGroup> recipeGroups = new ArrayList<>();
 
     private ContainerSession session;
     private int lastClosedId = -1;
@@ -92,6 +94,9 @@ public final class StorageService {
     private long takeBefore;
     private final Deque<Click> clicks = new ArrayDeque<>();
     private final Deque<BlockPos> takeQueue = new ArrayDeque<>();
+
+    private net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> lastDimension;
+    private Item pendingPickupItem;
 
     // 存入（背包 → 容器）
     private ItemStack depositRef;
@@ -123,6 +128,7 @@ public final class StorageService {
     public boolean hasCraftingTable() { return craftingTablePos != null; }
     public List<ItemEntry> items() { return items; }
     public List<RecipeEntry> recipes() { return recipes; }
+    public List<RecipeGroup> recipeGroups() { return recipeGroups; }
 
     public List<ItemEntry> filteredItems(String query) {
         String[] tokens = tokens(query);
@@ -131,6 +137,17 @@ public final class StorageService {
             String name = e.name().getString().toLowerCase(Locale.ROOT);
             String id = BuiltInRegistries.ITEM.getKey(e.item()).toString().toLowerCase(Locale.ROOT);
             if (matches(tokens, name, id)) out.add(e);
+        }
+        return out;
+    }
+
+    public List<RecipeGroup> filteredRecipeGroups(String query) {
+        String[] tokens = tokens(query);
+        List<RecipeGroup> out = new ArrayList<>();
+        for (RecipeGroup g : recipeGroups) {
+            String name = g.result().getHoverName().getString().toLowerCase(Locale.ROOT);
+            String id = BuiltInRegistries.ITEM.getKey(g.result().getItem()).toString().toLowerCase(Locale.ROOT);
+            if (matches(tokens, name, id)) out.add(g);
         }
         return out;
     }
@@ -164,9 +181,24 @@ public final class StorageService {
 
     public void tick(Minecraft mc) {
         if (mc.player == null || mc.level == null) {
+            if (!snapshots.isEmpty() || !items.isEmpty()) {
+                snapshots.clear();
+                items.clear();
+                recipes = new ArrayList<>();
+                recipeGroups = new ArrayList<>();
+            }
+            lastDimension = null;
             reset();
             return;
         }
+        var dim = mc.level.dimension();
+        if (lastDimension != null && !lastDimension.equals(dim)) {
+            snapshots.clear();
+            items.clear();
+            recipes = new ArrayList<>();
+            recipeGroups = new ArrayList<>();
+        }
+        lastDimension = dim;
         if (mode == Mode.IDLE) return;
         if (session != null) session.tick();
         switch (mode) {
@@ -188,6 +220,7 @@ public final class StorageService {
         depositJobActive = false;
         settling = false;
         craftPlan = null;
+        pendingPickupItem = null;
         mode = Mode.IDLE;
         status = "就绪";
     }
@@ -205,18 +238,39 @@ public final class StorageService {
         depositJobActive = false;
         settling = false;
         craftPlan = null;
+        pendingPickupItem = null;
         mode = Mode.IDLE;
         status = "已取消";
     }
 
     // ------------------------------------------------------------------ 扫描
 
+    /** 打开终端时调用：rescanOnOpen=false 且有缓存时直接复用缓存，不遍历容器。 */
     public void startScan(Minecraft mc) {
         if (mode != Mode.IDLE || mc.player == null || mc.level == null) return;
         quickShulker = FabricLoader.getInstance().isModLoaded("quickshulker");
+        detectCraftingTable(mc);
+        if (!OmniConfig.get().rescanOnOpen && !snapshots.isEmpty()) {
+            rebuildItems();
+            rebuildRecipes(mc);
+            status = "缓存 " + snapshots.size() + " 个容器（点重新扫描刷新）";
+            return;
+        }
+        beginScan(mc);
+    }
+
+    /** 强制重新遍历附近容器（"重新扫描"按钮）。 */
+    public void forceRescan(Minecraft mc) {
+        if (mode != Mode.IDLE || mc.player == null || mc.level == null) return;
+        quickShulker = FabricLoader.getInstance().isModLoaded("quickshulker");
+        beginScan(mc);
+    }
+
+    private void beginScan(Minecraft mc) {
         snapshots.clear();
         items.clear();
         recipes = new ArrayList<>();
+        recipeGroups = new ArrayList<>();
         List<BlockPos> candidates = findContainers(mc);
         pendingScan = new ArrayDeque<>(candidates);
         scanTotal = candidates.size();
@@ -231,7 +285,9 @@ public final class StorageService {
         LocalPlayer player = mc.player;
         ClientLevel level = mc.level;
         Vec3 eye = player.getEyePosition();
-        double range = Math.min(OmniConfig.get().scanRadius, Math.max(2.0, player.blockInteractionRange() - 0.35));
+        OmniConfig c = OmniConfig.get();
+        double reach = Math.max(2.0, player.blockInteractionRange() - 0.35);
+        double range = c.respectInteractionRange ? Math.min(c.scanRadius, reach) : c.scanRadius;
         double rangeSq = range * range;
         BlockPos origin = player.blockPosition();
         int r = (int) Math.ceil(range) + 1;
@@ -257,7 +313,9 @@ public final class StorageService {
         LocalPlayer player = mc.player;
         ClientLevel level = mc.level;
         Vec3 eye = player.getEyePosition();
-        double range = Math.min(OmniConfig.get().scanRadius, Math.max(2.0, player.blockInteractionRange() - 0.35));
+        OmniConfig c = OmniConfig.get();
+        double reach = Math.max(2.0, player.blockInteractionRange() - 0.35);
+        double range = c.respectInteractionRange ? Math.min(c.scanRadius, reach) : c.scanRadius;
         double best = Double.MAX_VALUE;
         BlockPos origin = player.blockPosition();
         int r = (int) Math.ceil(range) + 1;
@@ -280,7 +338,7 @@ public final class StorageService {
                 finishScan(mc);
                 return;
             }
-            session = new ContainerSession(next, SESSION_TIMEOUT_MS);
+            session = new ContainerSession(next, sessionTimeoutMs());
             session.start(mc);
             return;
         }
@@ -377,10 +435,10 @@ public final class StorageService {
             mode = Mode.IDLE;
             if (takeMoved > 0) {
                 status = "已拿取 " + takeMoved + " 个";
-            } else if (takeFull) {
-                status = "背包已满或无法拿取";
+                pickUpPending(mc);
             } else {
-                status = "没有可拿取的物品";
+                pendingPickupItem = null;
+                status = takeFull ? "背包已满或无法拿取" : "没有可拿取的物品";
             }
             rebuildItems();
             rebuildRecipes(mc);
@@ -394,7 +452,7 @@ public final class StorageService {
             if (takeRemaining <= 0 || takeFull) return true;
             BlockPos next = takeQueue.poll();
             if (next == null) return true;
-            session = new ContainerSession(next, SESSION_TIMEOUT_MS);
+            session = new ContainerSession(next, sessionTimeoutMs());
             session.start(mc);
             clicks.clear();
             settling = false;
@@ -515,9 +573,12 @@ public final class StorageService {
     private void rebuildRecipes(Minecraft mc) {
         List<RecipeEntry> list = new ArrayList<>();
         recipes = list;
+        recipeGroups = new ArrayList<>();
         if (mc.player == null || mc.level == null || !quickShulker || craftingTablePos == null) return;
         ContextMap ctx = SlotDisplayContext.fromLevel(mc.level);
         Map<Item, Long> available = availableItems(mc);
+        Map<Item, List<RecipeEntry>> byResult = new LinkedHashMap<>();
+        Map<Item, ItemStack> results = new HashMap<>();
         for (RecipeCollection col : mc.player.getRecipeBook().getCollections()) {
             for (RecipeDisplayEntry e : col.getRecipes()) {
                 if (!(e.display() instanceof ShapedCraftingRecipeDisplay)
@@ -528,11 +589,20 @@ public final class StorageService {
                 if (reqs.isEmpty() || reqs.get().isEmpty()) continue;
                 ItemStack result = e.display().result().resolveForFirstStack(ctx);
                 if (result.isEmpty()) continue;
-                list.add(new RecipeEntry(e.id(), result.copy(), reqs.get(),
-                        planIngredients(reqs.get(), available) != null));
+                RecipeEntry entry = new RecipeEntry(e.id(), result.copy(), reqs.get(),
+                        planIngredients(reqs.get(), available) != null);
+                list.add(entry);
+                byResult.computeIfAbsent(result.getItem(), k -> new ArrayList<>()).add(entry);
+                results.putIfAbsent(result.getItem(), result.copy());
             }
         }
         list.sort(Comparator.comparing(r -> r.result().getHoverName().getString().toLowerCase(Locale.ROOT)));
+        List<RecipeGroup> groups = new ArrayList<>();
+        for (Map.Entry<Item, List<RecipeEntry>> en : byResult.entrySet()) {
+            groups.add(new RecipeGroup(results.get(en.getKey()), en.getValue()));
+        }
+        groups.sort(Comparator.comparing(g -> g.result().getHoverName().getString().toLowerCase(Locale.ROOT)));
+        recipeGroups = groups;
     }
 
     private Map<Item, Long> availableItems(Minecraft mc) {
@@ -637,7 +707,7 @@ public final class StorageService {
                 finishCraft(mc, "附近没有工作台");
                 return;
             }
-            session = new ContainerSession(table, SESSION_TIMEOUT_MS);
+            session = new ContainerSession(table, sessionTimeoutMs());
             session.start(mc);
             return;
         }
@@ -744,7 +814,7 @@ public final class StorageService {
             if (depositRemaining <= 0) return true;
             BlockPos next = depositQueue.poll();
             if (next == null) return true;
-            session = new ContainerSession(next, SESSION_TIMEOUT_MS);
+            session = new ContainerSession(next, sessionTimeoutMs());
             session.start(mc);
             clicks.clear();
             settling = false;
@@ -865,6 +935,85 @@ public final class StorageService {
             if (!st.isEmpty() && ItemStack.isSameItemSameComponents(st, ref)) n += st.getCount();
         }
         return n;
+    }
+
+    // ------------------------------------------------------------------ 背包光标交互（像原版背包一样在鼠标上拿着物品）
+
+    public ItemStack carried(Minecraft mc) {
+        return mc.player == null ? ItemStack.EMPTY : mc.player.inventoryMenu.getCarried();
+    }
+
+    public boolean isCarrying(Minecraft mc) {
+        return !carried(mc).isEmpty();
+    }
+
+    /** 背包索引 0-35 → inventoryMenu 槽位号（9-35 主背包，36-44 快捷栏）。 */
+    public static int invMenuSlot(int invIndex) {
+        return invIndex < 9 ? 36 + invIndex : invIndex;
+    }
+
+    /** 光标点击背包槽位：button 0 左键，1 右键（左键放下全部/交换，右键放一个）。 */
+    public void cursorClick(Minecraft mc, int invIndex, int button) {
+        if (mc.player == null) return;
+        mc.gameMode.handleContainerInput(mc.player.inventoryMenu.containerId, invMenuSlot(invIndex), button,
+                ContainerInput.PICKUP, mc.player);
+    }
+
+    /** 把光标上的物品放回背包：优先合并同类未满堆，其次空槽；背包满则丢到地上。 */
+    public void returnCarriedToInventory(Minecraft mc) {
+        if (mc.player == null) return;
+        ItemStack carried = mc.player.inventoryMenu.getCarried();
+        if (carried.isEmpty()) return;
+        int target = -1;
+        for (int i = 9; i <= 44; i++) {
+            ItemStack st = mc.player.inventoryMenu.slots.get(i).getItem();
+            if (!st.isEmpty() && ItemStack.isSameItemSameComponents(st, carried) && st.getCount() < st.getMaxStackSize()) {
+                target = i;
+                break;
+            }
+        }
+        if (target < 0) {
+            for (int i = 9; i <= 44; i++) {
+                if (mc.player.inventoryMenu.slots.get(i).getItem().isEmpty()) {
+                    target = i;
+                    break;
+                }
+            }
+        }
+        int containerId = mc.player.inventoryMenu.containerId;
+        if (target >= 0) {
+            mc.gameMode.handleContainerInput(containerId, target, 0, ContainerInput.PICKUP, mc.player);
+        } else {
+            mc.gameMode.handleContainerInput(containerId, -999, 0, ContainerInput.PICKUP, mc.player);
+        }
+    }
+
+    /** 从终端拿物品：all=true 直接放进背包；否则先拿进背包，再"拿到鼠标上"（像背包里拾起一样）。 */
+    public void requestTakeToCursor(Minecraft mc, Item item, int amount, boolean all) {
+        if (mode != Mode.IDLE || item == null || mc.player == null) return;
+        if (isCarrying(mc)) returnCarriedToInventory(mc);
+        if (all) {
+            beginTake(mc, item, Long.MAX_VALUE, true);
+            pendingPickupItem = null;
+        } else {
+            beginTake(mc, item, amount, false);
+            pendingPickupItem = item;
+        }
+        mode = Mode.TAKING;
+        status = "拿取中...";
+    }
+
+    private void pickUpPending(Minecraft mc) {
+        Item item = pendingPickupItem;
+        pendingPickupItem = null;
+        if (item == null || mc.player == null || isCarrying(mc)) return;
+        for (int i = 9; i <= 44; i++) {
+            ItemStack st = mc.player.inventoryMenu.slots.get(i).getItem();
+            if (!st.isEmpty() && st.getItem() == item) {
+                mc.gameMode.handleContainerInput(mc.player.inventoryMenu.containerId, i, 0, ContainerInput.PICKUP, mc.player);
+                return;
+            }
+        }
     }
 
     // ------------------------------------------------------------------ mixin 回调

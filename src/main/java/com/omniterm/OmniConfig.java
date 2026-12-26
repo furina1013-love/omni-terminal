@@ -23,9 +23,15 @@ public final class OmniConfig {
     /** 物品网格列数（5-12）与行数（3-8）。 */
     public int gridColumns = 9;
     public int gridRows = 5;
-    /** 扫描半径上限（方块）；实际取 min(该值, 玩家交互距离 - 0.35)。 */
-    public double scanRadius = 4.5;
-    /** 是否在终端底部显示玩家背包面板（点击槽位可存入附近容器）。 */
+    /** 扫描半径（方块，2-64）。默认 16；实际还会受交互距离限制（见 respectInteractionRange）。 */
+    public double scanRadius = 16.0;
+    /** true：扫描半径不超过玩家交互距离（原版 4.5 格左右）；false：直接按 scanRadius 尝试（适合扩展交互距离的客户端/服务端）。 */
+    public boolean respectInteractionRange = true;
+    /** true：每次打开终端都重新遍历容器；false：先用上次缓存，点"重新扫描"才刷新。 */
+    public boolean rescanOnOpen = false;
+    /** 打开单个容器/工作台的超时（毫秒，200-5000）。 */
+    public int openTimeoutMs = 800;
+    /** 是否在终端底部显示玩家背包面板（点击可存入附近容器）。 */
     public boolean showInventory = true;
     /** 是否显示合成页签。 */
     public boolean showCraftingTab = true;
@@ -63,6 +69,7 @@ public final class OmniConfig {
     private void clamp() {
         gridColumns = Math.max(5, Math.min(12, gridColumns));
         gridRows = Math.max(3, Math.min(8, gridRows));
-        scanRadius = Math.max(1.0, Math.min(8.0, scanRadius));
+        scanRadius = Math.max(2.0, Math.min(64.0, scanRadius));
+        openTimeoutMs = Math.max(200, Math.min(5000, openTimeoutMs));
     }
 }
