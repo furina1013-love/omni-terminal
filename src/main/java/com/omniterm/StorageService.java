@@ -53,7 +53,7 @@ public final class StorageService {
     public enum Mode { IDLE, SCANNING, TAKING, DEPOSITING, CRAFTING }
 
     public record Snapshot(BlockPos pos, List<ItemStack> slots, String label) {}
-    public record ItemEntry(Item item, Component name, ItemStack icon, long total, int containers) {}
+    public record ItemEntry(ItemStack icon, Component name, long total, int containers) {}
     public record RecipeEntry(RecipeDisplayId id, ItemStack result, List<Ingredient> requirements, boolean craftable) {}
     public record RecipeGroup(ItemStack result, List<RecipeEntry> variants) {}
     private record Click(int slot, int button, ContainerInput input) {}
@@ -82,7 +82,7 @@ public final class StorageService {
     private Deque<BlockPos> pendingScan = new ArrayDeque<>();
 
     // 拿取
-    private Item takeItem;
+    private ItemStack takeRef = ItemStack.EMPTY;
     private long takeRemaining;
     private boolean takeAll;
     private boolean takeFull;
@@ -95,7 +95,7 @@ public final class StorageService {
     private final Deque<BlockPos> takeQueue = new ArrayDeque<>();
 
     private net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> lastDimension;
-    private Item pendingPickupItem;
+    private ItemStack pendingPickupRef = ItemStack.EMPTY;
     private final Deque<Runnable> pendingRequests = new ArrayDeque<>();
 
     // 存入（背包 → 容器）
@@ -112,10 +112,12 @@ public final class StorageService {
     private int craftStep;
     private int craftIterations;
     private int craftSettle;
+    private int craftEmptyTicks;
+    private long craftDeadline;
     private boolean craftUseMax;
     private RecipeDisplayId craftRecipeId;
     private Deque<Map.Entry<Item, Integer>> craftPlan;
-    private Item craftOutputItem;
+    private ItemStack craftOutputRef = ItemStack.EMPTY;
     private long craftedBefore;
 
     private StorageService() {}
@@ -137,7 +139,7 @@ public final class StorageService {
         List<ItemEntry> out = new ArrayList<>();
         for (ItemEntry e : items) {
             String name = e.name().getString().toLowerCase(Locale.ROOT);
-            String id = BuiltInRegistries.ITEM.getKey(e.item()).toString().toLowerCase(Locale.ROOT);
+            String id = BuiltInRegistries.ITEM.getKey(e.icon().getItem()).toString().toLowerCase(Locale.ROOT);
             if (matches(tokens, name, id)) out.add(e);
         }
         return out;
@@ -225,7 +227,7 @@ public final class StorageService {
         depositJobActive = false;
         settling = false;
         craftPlan = null;
-        pendingPickupItem = null;
+        pendingPickupRef = ItemStack.EMPTY;
         pendingRequests.clear();
         mode = Mode.IDLE;
         status = "就绪";
@@ -244,7 +246,7 @@ public final class StorageService {
         depositJobActive = false;
         settling = false;
         craftPlan = null;
-        pendingPickupItem = null;
+        pendingPickupRef = ItemStack.EMPTY;
         pendingRequests.clear();
         mode = Mode.IDLE;
         status = "已取消";
@@ -406,22 +408,33 @@ public final class StorageService {
     }
 
     private void rebuildItems() {
-        Map<Item, long[]> totals = new LinkedHashMap<>();
-        Map<Item, ItemStack> icons = new HashMap<>();
+        // 按 物品+组件(NBT) 聚合：不同附魔/自定义名称/潜影盒内容不会合并在一起
+        List<ItemStack> icons = new ArrayList<>();
+        List<long[]> totals = new ArrayList<>();
         for (Snapshot s : snapshots.values()) {
-            Set<Item> seen = new HashSet<>();
+            Set<Integer> seen = new HashSet<>();
             for (ItemStack st : s.slots()) {
                 if (st.isEmpty()) continue;
-                long[] t = totals.computeIfAbsent(st.getItem(), k -> new long[2]);
-                t[0] += st.getCount();
-                icons.putIfAbsent(st.getItem(), st.copyWithCount(1));
-                if (seen.add(st.getItem())) t[1]++;
+                int idx = -1;
+                for (int i = 0; i < icons.size(); i++) {
+                    if (ItemStack.isSameItemSameComponents(icons.get(i), st)) {
+                        idx = i;
+                        break;
+                    }
+                }
+                if (idx < 0) {
+                    icons.add(st.copyWithCount(1));
+                    totals.add(new long[2]);
+                    idx = icons.size() - 1;
+                }
+                totals.get(idx)[0] += st.getCount();
+                if (seen.add(idx)) totals.get(idx)[1]++;
             }
         }
         List<ItemEntry> list = new ArrayList<>();
-        for (Map.Entry<Item, long[]> e : totals.entrySet()) {
-            ItemStack icon = icons.get(e.getKey());
-            list.add(new ItemEntry(e.getKey(), icon.getHoverName(), icon, e.getValue()[0], (int) e.getValue()[1]));
+        for (int i = 0; i < icons.size(); i++) {
+            ItemStack icon = icons.get(i);
+            list.add(new ItemEntry(icon, icon.getHoverName(), totals.get(i)[0], (int) totals.get(i)[1]));
         }
         list.sort(Comparator.comparing(ie -> ie.name().getString().toLowerCase(Locale.ROOT)));
         items.clear();
@@ -430,15 +443,20 @@ public final class StorageService {
 
     // ------------------------------------------------------------------ 拿取
 
-    public void requestTake(Minecraft mc, Item item, int amount, boolean all) {
-        if (mode != Mode.IDLE || item == null || mc.player == null) return;
-        beginTake(mc, item, all ? Long.MAX_VALUE : amount, all);
+    public void requestTake(Minecraft mc, ItemStack reference, int amount, boolean all) {
+        if (reference == null || reference.isEmpty() || mc.player == null) return;
+        if (mode != Mode.IDLE) {
+            ItemStack copy = reference.copy();
+            pendingRequests.add(() -> requestTake(mc, copy, amount, all));
+            return;
+        }
+        beginTake(mc, reference.copy(), all ? Long.MAX_VALUE : amount, all);
         mode = Mode.TAKING;
         status = "拿取中...";
     }
 
-    private void beginTake(Minecraft mc, Item item, long amount, boolean all) {
-        takeItem = item;
+    private void beginTake(Minecraft mc, ItemStack reference, long amount, boolean all) {
+        takeRef = reference.copyWithCount(1);
         takeRemaining = amount;
         takeAll = all;
         takeFull = false;
@@ -450,7 +468,7 @@ public final class StorageService {
         takeQueue.clear();
         for (Snapshot s : snapshots.values()) {
             for (ItemStack st : s.slots()) {
-                if (!st.isEmpty() && st.getItem() == item) {
+                if (!st.isEmpty() && ItemStack.isSameItemSameComponents(st, takeRef)) {
                     takeQueue.add(s.pos());
                     break;
                 }
@@ -467,7 +485,7 @@ public final class StorageService {
                 status = "已拿取 " + takeMoved + " 个";
                 pickUpPending(mc);
             } else {
-                pendingPickupItem = null;
+                pendingPickupRef = ItemStack.EMPTY;
                 status = takeFull ? "背包已满或无法拿取" : "没有可拿取的物品";
             }
             rebuildItems();
@@ -535,11 +553,11 @@ public final class StorageService {
         AbstractContainerMenu menu = s.menu();
         if (menu == null) return;
         int containerSlots = ContainerSession.containerSlots(menu);
-        takeBefore = countInSlots(menu, containerSlots, takeItem);
+        takeBefore = countInSlots(menu, containerSlots, takeRef);
         long need = takeRemaining;
         for (int i = 0; i < containerSlots && need > 0; i++) {
             ItemStack st = menu.slots.get(i).getItem();
-            if (st.isEmpty() || st.getItem() != takeItem) continue;
+            if (st.isEmpty() || !ItemStack.isSameItemSameComponents(st, takeRef)) continue;
             int count = st.getCount();
             if (need >= count) {
                 clicks.add(new Click(i, 0, ContainerInput.QUICK_MOVE));
@@ -576,7 +594,7 @@ public final class StorageService {
         AbstractContainerMenu menu = s.menu();
         if (menu != null) {
             int containerSlots = ContainerSession.containerSlots(menu);
-            long after = countInSlots(menu, containerSlots, takeItem);
+            long after = countInSlots(menu, containerSlots, takeRef);
             long moved = Math.max(0, takeBefore - after);
             takeMoved += moved;
             takeRemaining = Math.max(0, takeRemaining - moved);
@@ -592,11 +610,19 @@ public final class StorageService {
         rebuildItems();
     }
 
-    private static long countInSlots(AbstractContainerMenu menu, int slots, Item item) {
+    private static long countInSlots(AbstractContainerMenu menu, int slots, ItemStack ref) {
         long n = 0;
         for (int i = 0; i < slots && i < menu.slots.size(); i++) {
             ItemStack st = menu.slots.get(i).getItem();
-            if (!st.isEmpty() && st.getItem() == item) n += st.getCount();
+            if (!st.isEmpty() && ItemStack.isSameItemSameComponents(st, ref)) n += st.getCount();
+        }
+        return n;
+    }
+
+    private long countInPlayerComponents(Minecraft mc, ItemStack ref) {
+        long n = 0;
+        for (ItemStack st : mc.player.getInventory().getNonEquipmentItems()) {
+            if (!st.isEmpty() && ItemStack.isSameItemSameComponents(st, ref)) n += st.getCount();
         }
         return n;
     }
@@ -695,8 +721,8 @@ public final class StorageService {
             return;
         }
         craftPlan = new ArrayDeque<>(plan.entrySet());
-        craftOutputItem = entry.result().getItem();
-        craftedBefore = countInPlayer(mc, craftOutputItem);
+        craftOutputRef = entry.result().copy();
+        craftedBefore = countInPlayerComponents(mc, craftOutputRef);
         craftRecipeId = entry.id();
         craftUseMax = max;
         craftStep = 0;
@@ -711,16 +737,8 @@ public final class StorageService {
         switch (craftStep) {
             case 0 -> tickCraftCollect(mc);
             case 1 -> tickCraftOpenTable(mc);
-            case 2 -> {
-                if (--craftSettle <= 0) {
-                    craftIterations = 0;
-                    craftStep = 3;
-                }
-            }
+            case 2 -> tickCraftWaitResult(mc);
             case 3 -> tickCraftTakeResult(mc);
-            case 4 -> {
-                if (--craftSettle <= 0) craftStep = 3;
-            }
             default -> finishCraft(mc, null);
         }
     }
@@ -737,7 +755,7 @@ public final class StorageService {
                 craftPlan.poll();
                 return;
             }
-            beginTake(mc, e.getKey(), shortfall, false);
+            beginTake(mc, new ItemStack(e.getKey()), shortfall, false);
         }
         if (takeStep(mc)) {
             takeJobActive = false;
@@ -761,7 +779,9 @@ public final class StorageService {
         ContainerSession s = session;
         if (s.phase() == ContainerSession.Phase.SYNCED) {
             mc.gameMode.handlePlaceRecipe(s.menu().containerId, craftRecipeId, craftUseMax);
-            craftSettle = 5;
+            craftIterations = 0;
+            craftEmptyTicks = 0;
+            craftDeadline = System.currentTimeMillis() + 4000L;
             craftStep = 2;
         } else if (s.phase() == ContainerSession.Phase.FAILED || s.phase() == ContainerSession.Phase.CLOSED) {
             s.abort(mc);
@@ -770,6 +790,24 @@ public final class StorageService {
         }
     }
 
+    /** 等待服务端把材料放进合成格并算出第一个结果（不依赖固定 tick 数，高延迟也不丢）。 */
+    private void tickCraftWaitResult(Minecraft mc) {
+        ContainerSession s = session;
+        if (s == null || s.phase() != ContainerSession.Phase.SYNCED || s.menu() == null) {
+            finishCraft(mc, "工作台已关闭");
+            return;
+        }
+        ItemStack result = s.menu().slots.get(0).getItem();
+        if (!result.isEmpty()) {
+            takeCraftResult(mc, s);
+            return;
+        }
+        if (System.currentTimeMillis() > craftDeadline) {
+            finishCraft(mc, null);
+        }
+    }
+
+    /** 取走结果槽并继续：只要服务端还给出下一个结果就继续取（"合成全部"）。 */
     private void tickCraftTakeResult(Minecraft mc) {
         ContainerSession s = session;
         if (s == null || s.phase() != ContainerSession.Phase.SYNCED || s.menu() == null) {
@@ -777,16 +815,38 @@ public final class StorageService {
             return;
         }
         ItemStack result = s.menu().slots.get(0).getItem();
-        if (result.isEmpty() || craftIterations >= 20) {
+        if (!result.isEmpty()) {
+            if (craftIterations >= 64) {
+                s.close(mc);
+                session = null;
+                finishCraft(mc, null);
+                return;
+            }
+            takeCraftResult(mc, s);
+            return;
+        }
+        // 结果槽为空：若合成格也已经空了，说明确实没有下一份了
+        boolean gridEmpty = true;
+        for (int i = 1; i <= 9 && i < s.menu().slots.size(); i++) {
+            if (!s.menu().slots.get(i).getItem().isEmpty()) {
+                gridEmpty = false;
+                break;
+            }
+        }
+        craftEmptyTicks++;
+        if (gridEmpty || craftEmptyTicks >= 15 || System.currentTimeMillis() > craftDeadline) {
             s.close(mc);
             session = null;
             finishCraft(mc, null);
-            return;
         }
+    }
+
+    private void takeCraftResult(Minecraft mc, ContainerSession s) {
         mc.gameMode.handleContainerInput(s.menu().containerId, 0, 0, ContainerInput.QUICK_MOVE, mc.player);
         craftIterations++;
-        craftSettle = 4;
-        craftStep = 4;
+        craftEmptyTicks = 0;
+        craftDeadline = System.currentTimeMillis() + 4000L;
+        craftStep = 3;
     }
 
     private void finishCraft(Minecraft mc, String message) {
@@ -798,9 +858,9 @@ public final class StorageService {
         takeJobActive = false;
         mode = Mode.IDLE;
         rebuildItems();
-        long crafted = craftOutputItem != null ? countInPlayer(mc, craftOutputItem) - craftedBefore : 0;
+        long crafted = craftOutputRef.isEmpty() ? 0 : countInPlayerComponents(mc, craftOutputRef) - craftedBefore;
         if (message == null && crafted > 0 && OmniConfig.get().craftOutputToContainer) {
-            beginDeposit(mc, -1, new ItemStack(craftOutputItem), crafted, true);
+            beginDeposit(mc, -1, craftOutputRef.copy(), crafted, true);
             mode = Mode.DEPOSITING;
             status = "合成完成，存入容器中...";
         } else {
@@ -1064,31 +1124,32 @@ public final class StorageService {
     }
 
     /** 从终端拿物品：all=true 直接放进背包；否则先拿进背包，再"拿到鼠标上"（像背包里拾起一样）。 */
-    public void requestTakeToCursor(Minecraft mc, Item item, int amount, boolean all) {
-        if (item == null || mc.player == null) return;
+    public void requestTakeToCursor(Minecraft mc, ItemStack reference, int amount, boolean all) {
+        if (reference == null || reference.isEmpty() || mc.player == null) return;
         if (mode != Mode.IDLE) {
-            pendingRequests.add(() -> requestTakeToCursor(mc, item, amount, all));
+            ItemStack copy = reference.copy();
+            pendingRequests.add(() -> requestTakeToCursor(mc, copy, amount, all));
             return;
         }
         if (isCarrying(mc)) returnCarriedToInventory(mc);
         if (all) {
-            beginTake(mc, item, Long.MAX_VALUE, true);
-            pendingPickupItem = null;
+            beginTake(mc, reference, Long.MAX_VALUE, true);
+            pendingPickupRef = ItemStack.EMPTY;
         } else {
-            beginTake(mc, item, amount, false);
-            pendingPickupItem = item;
+            beginTake(mc, reference, amount, false);
+            pendingPickupRef = reference.copyWithCount(1);
         }
         mode = Mode.TAKING;
         status = "拿取中...";
     }
 
     private void pickUpPending(Minecraft mc) {
-        Item item = pendingPickupItem;
-        pendingPickupItem = null;
-        if (item == null || mc.player == null || isCarrying(mc)) return;
+        ItemStack ref = pendingPickupRef;
+        pendingPickupRef = ItemStack.EMPTY;
+        if (ref.isEmpty() || mc.player == null || isCarrying(mc)) return;
         for (int i = 9; i <= 44; i++) {
             ItemStack st = mc.player.inventoryMenu.slots.get(i).getItem();
-            if (!st.isEmpty() && st.getItem() == item) {
+            if (!st.isEmpty() && ItemStack.isSameItemSameComponents(st, ref)) {
                 mc.gameMode.handleContainerInput(mc.player.inventoryMenu.containerId, i, 0, ContainerInput.PICKUP, mc.player);
                 return;
             }

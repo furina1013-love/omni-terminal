@@ -14,7 +14,8 @@
   "environment": "client",
   "entrypoints": {
     "client": ["com.omniterm.OmniTerminal"],
-    "modmenu": ["com.omniterm.ModMenuIntegration"]
+    "modmenu": ["com.omniterm.ModMenuIntegration"],
+    "jei_mod_plugin": ["com.omniterm.JeiPlugin"]
   },
   "mixins": ["omni-terminal.mixins.json"],
   "depends": {
@@ -25,6 +26,7 @@
   },
   "suggests": {
     "quickshulker": "*",
-    "modmenu": "*"
+    "modmenu": "*",
+    "jei": "*"
   }
 }

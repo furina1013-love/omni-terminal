@@ -1,6 +1,7 @@
 package com.omniterm;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -258,42 +259,72 @@ public final class TerminalScreen extends Screen {
         if (g.variants().size() > 1) {
             drawButton(gg, switchX, switchY, 64, 13, "切换配方", inRect(mouseX, mouseY, switchX, switchY, 64, 13), true);
         }
-        Map<Item, Integer> need = new LinkedHashMap<>();
-        for (Ingredient ing : variant.requirements()) {
-            Holder<Item> first = ing.items().findFirst().orElse(null);
-            if (first != null) need.merge(first.value(), 1, Integer::sum);
-        }
         Map<Item, Long> have = service.availableItems(minecraft);
+        // 把"可互相替换"的材料合并成一种（如任意木板），显示可选种类与合计已有数量
+        List<List<Holder<Item>>> groups = new ArrayList<>();
+        List<Integer> needs = new ArrayList<>();
+        for (Ingredient ing : variant.requirements()) {
+            List<Holder<Item>> opts = ing.items().toList();
+            if (opts.isEmpty()) continue;
+            int found = -1;
+            for (int i = 0; i < groups.size(); i++) {
+                if (sameOptions(groups.get(i), opts)) {
+                    found = i;
+                    break;
+                }
+            }
+            if (found >= 0) needs.set(found, needs.get(found) + 1);
+            else {
+                groups.add(opts);
+                needs.add(1);
+            }
+        }
         int ix = infoX;
         int shown = 0;
-        for (Map.Entry<Item, Integer> en : need.entrySet()) {
-            if (shown >= 8) break;
+        for (int i = 0; i < groups.size() && shown < 8; i++) {
+            List<Holder<Item>> opts = groups.get(i);
+            long hv = 0;
+            for (Holder<Item> h : opts) hv += have.getOrDefault(h.value(), 0L);
+            ItemStack icon = pickIcon(opts, have);
             int iy = gridY + 104;
             gg.fill(ix, iy, ix + CELL, iy + CELL, 0xFF1B2430);
             gg.outline(ix, iy, CELL, CELL, 0xFF2A3644);
-            ItemStack st = new ItemStack(en.getKey());
-            gg.item(st, ix + 1, iy + 1);
-            String c = countText(en.getValue());
+            gg.item(icon, ix + 1, iy + 1);
+            String c = countText(needs.get(i));
             gg.text(font, c, ix + CELL - 1 - font.width(c), iy + CELL - 9, 0xFFFFFFFF, true);
             if (inRect(mouseX, mouseY, ix, iy, CELL, CELL)) {
-                long hv = have.getOrDefault(en.getKey(), 0L);
-                gg.setTooltipForNextFrame(Component.literal(st.getHoverName().getString() + " 需要 " + en.getValue() + "，已有 " + hv), mouseX, mouseY);
+                StringBuilder sb = new StringBuilder("需要 ").append(needs.get(i)).append("，已有 ").append(hv).append("；可用: ");
+                int n = 0;
+                for (Holder<Item> h : opts) {
+                    if (n >= 6) {
+                        sb.append("…");
+                        break;
+                    }
+                    if (n > 0) sb.append("、");
+                    sb.append(new ItemStack(h.value()).getHoverName().getString())
+                            .append("(").append(have.getOrDefault(h.value(), 0L)).append(")");
+                    n++;
+                }
+                gg.setTooltipForNextFrame(Component.literal(sb.toString()), mouseX, mouseY);
             }
             ix += CELL;
             shown++;
         }
         int line = 0;
-        for (Map.Entry<Item, Integer> en : need.entrySet()) {
-            if (line >= 3) {
-                gg.text(font, Component.literal("… 共 " + need.size() + " 种材料"), infoX, gridY + 122 + line * 10, 0xFFB0B8C4);
-                break;
-            }
-            long hv = have.getOrDefault(en.getKey(), 0L);
-            String name = trim(new ItemStack(en.getKey()).getHoverName().getString(), 64);
-            String txt = name + " 需" + en.getValue() + " 有" + hv;
+        for (int i = 0; i < groups.size() && line < 3; i++) {
+            List<Holder<Item>> opts = groups.get(i);
+            long hv = 0;
+            for (Holder<Item> h : opts) hv += have.getOrDefault(h.value(), 0L);
+            ItemStack icon = pickIcon(opts, have);
+            String name = trim(icon.getHoverName().getString(), 60);
+            if (opts.size() > 1) name = name + "等" + opts.size() + "种";
+            String txt = name + " 需" + needs.get(i) + " 有" + hv;
             gg.text(font, Component.literal(trim(txt, INFO_W)), infoX, gridY + 122 + line * 10,
-                    hv >= en.getValue() ? 0xFF7FD17F : 0xFFD17F7F);
+                    hv >= needs.get(i) ? 0xFF7FD17F : 0xFFD17F7F);
             line++;
+        }
+        if (groups.size() > 3) {
+            gg.text(font, Component.literal("… 共 " + groups.size() + " 种材料"), infoX, gridY + 122 + line * 10, 0xFFB0B8C4);
         }
         drawButton(gg, craftOnceX, craftOnceY, 66, 14, "合成一次",
                 inRect(mouseX, mouseY, craftOnceX, craftOnceY, 66, 14), variant.craftable());
@@ -302,6 +333,28 @@ public final class TerminalScreen extends Screen {
         boolean toContainer = OmniConfig.get().craftOutputToContainer;
         drawButton(gg, outputX, outputY, 130, 14, toContainer ? "成品 → 容器" : "成品 → 背包",
                 inRect(mouseX, mouseY, outputX, outputY, 130, 14), true);
+    }
+
+    private static boolean sameOptions(List<Holder<Item>> a, List<Holder<Item>> b) {
+        if (a.size() != b.size()) return false;
+        for (Holder<Item> x : a) {
+            boolean ok = false;
+            for (Holder<Item> y : b) {
+                if (x.value() == y.value()) {
+                    ok = true;
+                    break;
+                }
+            }
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    private static ItemStack pickIcon(List<Holder<Item>> opts, Map<Item, Long> have) {
+        for (Holder<Item> h : opts) {
+            if (have.getOrDefault(h.value(), 0L) > 0) return new ItemStack(h.value());
+        }
+        return new ItemStack(opts.get(0).value());
     }
 
     private void drawButton(GuiGraphicsExtractor gg, int x, int y, int w, int h, String label, boolean hover, boolean enabled) {
@@ -423,12 +476,11 @@ public final class TerminalScreen extends Screen {
             } else {
                 List<StorageService.ItemEntry> list = service.filteredItems(query());
                 if (idx < list.size()) {
-                    Item item = list.get(idx).item();
+                    ItemStack ref = list.get(idx).icon();
                     if (shift) {
-                        service.requestTakeToCursor(minecraft, item, 0, true);
+                        service.requestTakeToCursor(minecraft, ref, 0, true);
                     } else {
-                        int stackSize = new ItemStack(item).getMaxStackSize();
-                        service.requestTakeToCursor(minecraft, item, button == 1 ? 1 : stackSize, false);
+                        service.requestTakeToCursor(minecraft, ref, button == 1 ? 1 : ref.getMaxStackSize(), false);
                     }
                 }
             }
@@ -488,8 +540,8 @@ public final class TerminalScreen extends Screen {
                 if (shift && !showCraft) {
                     List<StorageService.ItemEntry> list = service.filteredItems(query());
                     if (idx < list.size()) {
-                        Item item = list.get(idx).item();
-                        pendingActions.add(() -> service.requestTakeToCursor(minecraft, item, 0, true));
+                        ItemStack ref = list.get(idx).icon().copy();
+                        pendingActions.add(() -> service.requestTakeToCursor(minecraft, ref, 0, true));
                     }
                 }
             }
@@ -546,5 +598,48 @@ public final class TerminalScreen extends Screen {
         service.cancel(minecraft);
         if (minecraft != null && minecraft.player != null) service.returnCarriedToInventory(minecraft);
         super.removed();
+    }
+    // ------------------------------------------------------------------ JEI 集成用的公开访问器
+
+    public int panelLeft() { return left; }
+    public int panelTop() { return top; }
+    public int panelWidth() { return panelW; }
+    public int panelHeight() { return panelH; }
+
+    /** 鼠标下的物品（终端网格 / 合成结果 / 背包槽位），供 JEI 显示配方与用途。 */
+    public ItemStack jeiIngredientAt(double mx, double my) {
+        if (mx >= gridX && mx < gridX + gridW && my >= gridY && my < gridY + gridH) {
+            int col = (int) Math.floor((mx - gridX) / CELL);
+            int row = (int) Math.floor((my - gridY) / CELL);
+            int idx = scroll * cols + row * cols + col;
+            if (craftTab && cfg.showCraftingTab) {
+                List<StorageService.RecipeGroup> list = service.filteredRecipeGroups(query());
+                if (idx < list.size()) return list.get(idx).result();
+            } else {
+                List<StorageService.ItemEntry> list = service.filteredItems(query());
+                if (idx < list.size()) return list.get(idx).icon();
+            }
+        }
+        int invIdx = inventoryIndexAt(mx, my);
+        if (invIdx >= 0 && minecraft != null && minecraft.player != null) {
+            ItemStack st = minecraft.player.getInventory().getItem(invIdx);
+            if (!st.isEmpty()) return st;
+        }
+        return ItemStack.EMPTY;
+    }
+
+    public int[] jeiAreaAt(double mx, double my) {
+        if (mx >= gridX && mx < gridX + gridW && my >= gridY && my < gridY + gridH) {
+            int col = (int) Math.floor((mx - gridX) / CELL);
+            int row = (int) Math.floor((my - gridY) / CELL);
+            return new int[]{gridX + col * CELL, gridY + row * CELL, CELL, CELL};
+        }
+        int invIdx = inventoryIndexAt(mx, my);
+        if (invIdx >= 0) {
+            if (invIdx < 9) return new int[]{invX + invIdx * CELL, hotY, CELL, CELL};
+            int rel = invIdx - 9;
+            return new int[]{invX + (rel % 9) * CELL, invY + (rel / 9) * CELL, CELL, CELL};
+        }
+        return new int[]{0, 0, 0, 0};
     }
 }
