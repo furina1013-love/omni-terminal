@@ -238,10 +238,11 @@ public final class TerminalScreen extends Screen {
             gg.text(font, Component.literal("左键 拾起 / 放下"), infoX, gridY + 88, 0xFFB0B8C4);
             gg.text(font, Component.literal("右键 半组 / 放 1 个"), infoX, gridY + 100, 0xFFB0B8C4);
             gg.text(font, Component.literal("Shift 存入这一组"), infoX, gridY + 112, 0xFFB0B8C4);
-            gg.text(font, Component.literal("悬停 R/U 看 JEI"), infoX, gridY + 124, 0xFFB0B8C4);
+            gg.text(font, Component.literal("持物Shift同类=存全部"), infoX, gridY + 124, 0xFFB0B8C4);
+            gg.text(font, Component.literal("悬停 R/U 看 JEI"), infoX, gridY + 136, 0xFFB0B8C4);
             long[] space = service.containerFreeSpace();
-            gg.text(font, Component.literal("容器剩余: " + space[0] + " 格"), infoX, gridY + 142, 0xFF9CDCFE);
-            gg.text(font, Component.literal("可再存: " + countText(space[1]) + " 个"), infoX, gridY + 154, 0xFF9CDCFE);
+            gg.text(font, Component.literal("容器剩余: " + space[0] + " 格"), infoX, gridY + 154, 0xFF9CDCFE);
+            gg.text(font, Component.literal("可再存: " + countText(space[1]) + " 个"), infoX, gridY + 166, 0xFF9CDCFE);
         }
 
         boolean hoverRefresh = inRect(mouseX, mouseY, refreshX, refreshY, 76, 14);
@@ -586,7 +587,16 @@ public final class TerminalScreen extends Screen {
             lastDragKey = -1;
             dragSlots.clear();
             if (carrying) {
-                service.cursorClick(minecraft, invIdx, button == 1 ? 1 : 0);
+                ItemStack held = service.carried(minecraft);
+                ItemStack target = minecraft.player.getInventory().getItem(invIdx);
+                if (shift && !target.isEmpty() && ItemStack.isSameItemSameComponents(held, target)) {
+                    // 手持物品 + Shift + 点击同物品槽位：把手上和背包里所有同类物品一次性存入附近容器
+                    ItemStack ref = target.copy();
+                    service.returnCarriedToInventory(minecraft);
+                    service.requestDeposit(minecraft, invIdx, ref, Integer.MAX_VALUE, true);
+                } else {
+                    service.cursorClick(minecraft, invIdx, button == 1 ? 1 : 0);
+                }
             } else if (shift) {
                 ItemStack st = minecraft.player.getInventory().getItem(invIdx);
                 if (!st.isEmpty()) service.requestDeposit(minecraft, invIdx, st, st.getCount(), false);
