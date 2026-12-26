@@ -42,6 +42,12 @@ public final class OmniConfig {
     public boolean craftOutputToContainer = false;
     /** 容器点击后等待服务端确认的 tick 数（0-10），网络延迟高时可调大。 */
     public int settleTicks = 2;
+    /** 合成页选择的合成数量（1-9999）。 */
+    public int craftAmount = 1;
+    /** false：数量按"合成次数"计；true：数量按"成品个数"计。 */
+    public boolean craftAmountByItems = false;
+    /** 合成页是否显示"可合成 N 次"。 */
+    public boolean showCraftableCount = true;
     /** 合成材料变种偏好：key = 可替换材料组的物品 id 列表，value = 优先使用的物品 id 顺序。 */
     public Map<String, List<String>> craftPreferences = new LinkedHashMap<>();
     /** 合成时禁用的材料变种：key 同上，value = 禁用的物品 id 列表。 */
@@ -85,6 +91,7 @@ public final class OmniConfig {
         scanRadius = Math.max(0.0, Math.min(64.0, scanRadius));
         openTimeoutMs = Math.max(200, Math.min(5000, openTimeoutMs));
         settleTicks = Math.max(0, Math.min(10, settleTicks));
+        craftAmount = Math.max(1, Math.min(9999, craftAmount));
         if (craftPreferences == null) craftPreferences = new LinkedHashMap<>();
         if (craftDisabled == null) craftDisabled = new LinkedHashMap<>();
     }

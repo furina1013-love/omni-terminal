@@ -6,6 +6,7 @@ import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
@@ -30,7 +31,7 @@ public final class TerminalScreen extends Screen {
     private static final int INFO_W = 150;
     private static final int TOP_AREA = 44;
     private static final int HELP_AREA = 18;
-    private static final int MIN_PANEL_H = 290;
+    private static final int MIN_PANEL_H = 300;
 
     private final StorageService service = StorageService.get();
     private final OmniConfig cfg = OmniConfig.get();
@@ -42,11 +43,13 @@ public final class TerminalScreen extends Screen {
     private final Deque<Runnable> pendingActions = new ArrayDeque<>();
     private boolean dragging;
     private boolean dragShift;
+    private int dragButton;
     private int lastDragKey = -1;
     private double lastMouseX = -1;
     private double lastMouseY = -1;
     private boolean openingChild;
-    private String savedQuery = "";
+    private static String lastQuery = "";
+    private final List<Integer> dragSlots = new ArrayList<>();
 
     private int left;
     private int top;
@@ -75,6 +78,12 @@ public final class TerminalScreen extends Screen {
     private int switchY;
     private int outputX;
     private int outputY;
+    private int craftQtyY;
+    private int craftQtyMinusX;
+    private int craftQtyPlusX;
+    private int craftModeX;
+    private int showCraftableX;
+    private int showCraftableY;
 
     public TerminalScreen() {
         super(Component.literal("Omni Terminal"));
@@ -107,20 +116,29 @@ public final class TerminalScreen extends Screen {
         refreshX = infoX;
         refreshY = top + panelH - HELP_AREA - 16;
         craftOnceX = infoX;
-        craftOnceY = gridY + 166;
+        craftOnceY = gridY + 186;
         craftAllX = infoX + 70;
         switchX = infoX + 86;
         switchY = gridY + 84;
         outputX = infoX;
-        outputY = gridY + 182;
+        outputY = gridY + 202;
+        craftQtyY = gridY + 168;
+        craftQtyMinusX = infoX + 24;
+        craftQtyPlusX = infoX + 92;
+        craftModeX = infoX + 114;
+        showCraftableX = infoX;
+        showCraftableY = gridY + 152;
 
         searchBox = new EditBox(font, gridX, top + 24, gridW, 14, Component.literal("搜索"));
         searchBox.setHint(Component.literal("搜索物品 / 配方..."));
         searchBox.setMaxLength(50);
-        searchBox.setResponder(s -> scroll = 0);
+        searchBox.setResponder(s -> {
+            lastQuery = s;
+            scroll = 0;
+        });
         addRenderableWidget(searchBox);
-        if (savedQuery != null && !savedQuery.isEmpty()) {
-            searchBox.setValue(savedQuery);
+        if (!lastQuery.isEmpty()) {
+            searchBox.setValue(lastQuery);
         }
     }
 
@@ -221,6 +239,9 @@ public final class TerminalScreen extends Screen {
             gg.text(font, Component.literal("右键 半组 / 放 1 个"), infoX, gridY + 100, 0xFFB0B8C4);
             gg.text(font, Component.literal("Shift 存入这一组"), infoX, gridY + 112, 0xFFB0B8C4);
             gg.text(font, Component.literal("悬停 R/U 看 JEI"), infoX, gridY + 124, 0xFFB0B8C4);
+            long[] space = service.containerFreeSpace();
+            gg.text(font, Component.literal("容器剩余: " + space[0] + " 格"), infoX, gridY + 142, 0xFF9CDCFE);
+            gg.text(font, Component.literal("可再存: " + countText(space[1]) + " 个"), infoX, gridY + 154, 0xFF9CDCFE);
         }
 
         boolean hoverRefresh = inRect(mouseX, mouseY, refreshX, refreshY, 76, 14);
@@ -349,16 +370,25 @@ public final class TerminalScreen extends Screen {
                     hv >= grp.need() ? 0xFF7FD17F : 0xFFD17F7F);
             line++;
         }
-        int maxCraft = service.maxCraftable(minecraft, variant);
-        String craftable = "可合成 " + maxCraft + " 次";
-        if (groups.size() > 3) craftable = "…共" + groups.size() + "种 · " + craftable;
-        gg.text(font, Component.literal(trim(craftable, INFO_W)), infoX, gridY + 152,
-                maxCraft > 0 ? 0xFF7FD17F : 0xFFD17F7F);
-        drawButton(gg, craftOnceX, craftOnceY, 66, 14, "合成一次",
+        OmniConfig cc = OmniConfig.get();
+        drawButton(gg, showCraftableX, showCraftableY, 52, 13, cc.showCraftableCount ? "可做:开" : "可做:关",
+                inRect(mouseX, mouseY, showCraftableX, showCraftableY, 52, 13), true);
+        if (cc.showCraftableCount) {
+            int maxCraft = service.maxCraftable(minecraft, variant);
+            gg.text(font, Component.literal(trim("可合成 " + maxCraft + " 次", 94)), infoX + 56, showCraftableY + 2,
+                    maxCraft > 0 ? 0xFF7FD17F : 0xFFD17F7F);
+        }
+        gg.text(font, Component.literal("数量"), infoX, craftQtyY + 3, 0xFFB0B8C4);
+        drawButton(gg, craftQtyMinusX, craftQtyY, 14, 14, "-", inRect(mouseX, mouseY, craftQtyMinusX, craftQtyY, 14, 14), true);
+        gg.centeredText(font, Component.literal(countText(Math.max(1, cc.craftAmount))), infoX + 64, craftQtyY + 3, 0xFFFFFFFF);
+        drawButton(gg, craftQtyPlusX, craftQtyY, 14, 14, "+", inRect(mouseX, mouseY, craftQtyPlusX, craftQtyY, 14, 14), true);
+        drawButton(gg, craftModeX, craftQtyY, 34, 14, cc.craftAmountByItems ? "个" : "次",
+                inRect(mouseX, mouseY, craftModeX, craftQtyY, 34, 14), true);
+        drawButton(gg, craftOnceX, craftOnceY, 66, 14, "合成",
                 inRect(mouseX, mouseY, craftOnceX, craftOnceY, 66, 14), variant.craftable());
-        drawButton(gg, craftAllX, craftOnceY, 80, 14, "合成全部",
+        drawButton(gg, craftAllX, craftOnceY, 80, 14, "全部(64)",
                 inRect(mouseX, mouseY, craftAllX, craftOnceY, 80, 14), variant.craftable());
-        boolean toContainer = OmniConfig.get().craftOutputToContainer;
+        boolean toContainer = cc.craftOutputToContainer;
         drawButton(gg, outputX, outputY, 130, 14, toContainer ? "成品 → 容器" : "成品 → 背包",
                 inRect(mouseX, mouseY, outputX, outputY, 130, 14), true);
     }
@@ -465,9 +495,34 @@ public final class TerminalScreen extends Screen {
         }
         if (craftTab && cfg.showCraftingTab) {
             StorageService.RecipeEntry variant = selectedVariant();
+            if (inRect(mx, my, showCraftableX, showCraftableY, 52, 13)) {
+                OmniConfig c0 = OmniConfig.get();
+                c0.showCraftableCount = !c0.showCraftableCount;
+                OmniConfig.save();
+                return true;
+            }
+            if (inRect(mx, my, craftQtyMinusX, craftQtyY, 14, 14)) {
+                OmniConfig c0 = OmniConfig.get();
+                c0.craftAmount = Math.max(1, c0.craftAmount - (shift ? 10 : 1));
+                OmniConfig.save();
+                return true;
+            }
+            if (inRect(mx, my, craftQtyPlusX, craftQtyY, 14, 14)) {
+                OmniConfig c0 = OmniConfig.get();
+                c0.craftAmount = Math.min(9999, c0.craftAmount + (shift ? 10 : 1));
+                OmniConfig.save();
+                return true;
+            }
+            if (inRect(mx, my, craftModeX, craftQtyY, 34, 14)) {
+                OmniConfig c0 = OmniConfig.get();
+                c0.craftAmountByItems = !c0.craftAmountByItems;
+                OmniConfig.save();
+                return true;
+            }
             if (variant != null) {
                 if (inRect(mx, my, craftOnceX, craftOnceY, 66, 14)) {
-                    service.requestCraft(minecraft, variant, false);
+                    OmniConfig c0 = OmniConfig.get();
+                    service.requestCraftAmount(minecraft, variant, c0.craftAmount, c0.craftAmountByItems);
                     return true;
                 }
                 if (inRect(mx, my, craftAllX, craftOnceY, 80, 14)) {
@@ -515,7 +570,7 @@ public final class TerminalScreen extends Screen {
                 if (idx < list.size()) {
                     ItemStack ref = list.get(idx).icon();
                     if (shift) {
-                        service.requestTakeToCursor(minecraft, ref, 0, true);
+                        service.requestTake(minecraft, ref, ref.getMaxStackSize(), false);
                     } else {
                         service.requestTakeToCursor(minecraft, ref, button == 1 ? 1 : ref.getMaxStackSize(), false);
                     }
@@ -527,7 +582,9 @@ public final class TerminalScreen extends Screen {
         if (invIdx >= 0 && minecraft != null && minecraft.player != null) {
             dragging = true;
             dragShift = shift;
+            dragButton = button;
             lastDragKey = -1;
+            dragSlots.clear();
             if (carrying) {
                 service.cursorClick(minecraft, invIdx, button == 1 ? 1 : 0);
             } else if (shift) {
@@ -562,7 +619,7 @@ public final class TerminalScreen extends Screen {
                         pendingActions.add(() -> depositSlot(slot));
                     }
                 } else if (service.isCarrying(minecraft)) {
-                    service.cursorClick(minecraft, invIdx, 1);
+                    if (!dragSlots.contains(invIdx)) dragSlots.add(invIdx);
                 }
             }
             return true;
@@ -578,7 +635,8 @@ public final class TerminalScreen extends Screen {
                     List<StorageService.ItemEntry> list = service.filteredItems(query());
                     if (idx < list.size()) {
                         ItemStack ref = list.get(idx).icon().copy();
-                        pendingActions.add(() -> service.requestTakeToCursor(minecraft, ref, 0, true));
+                        int amount = ref.getMaxStackSize();
+                        pendingActions.add(() -> service.requestTake(minecraft, ref, amount, false));
                     }
                 }
             }
@@ -590,9 +648,47 @@ public final class TerminalScreen extends Screen {
 
     @Override
     public boolean mouseReleased(MouseButtonEvent event) {
+        if (dragging && !dragSlots.isEmpty() && minecraft != null && minecraft.player != null
+                && service.isCarrying(minecraft)) {
+            distributeDrag(minecraft, dragButton);
+        }
+        dragSlots.clear();
         dragging = false;
         lastDragKey = -1;
         return super.mouseReleased(event);
+    }
+
+    /** 原版风格拖放：右键每个滑过的槽位放 1 个；左键把鼠标上的物品尽量平均分配到滑过的槽位。 */
+    private void distributeDrag(Minecraft mc, int button) {
+        ItemStack carried = mc.player.inventoryMenu.getCarried();
+        if (carried.isEmpty()) return;
+        List<Integer> valid = new ArrayList<>();
+        for (int idx : dragSlots) {
+            ItemStack st = mc.player.getInventory().getItem(idx);
+            if (st.isEmpty() || (ItemStack.isSameItemSameComponents(st, carried) && st.getCount() < st.getMaxStackSize())) {
+                valid.add(idx);
+            }
+        }
+        if (valid.isEmpty()) return;
+        if (button == 1) {
+            for (int idx : valid) service.cursorClick(mc, idx, 1);
+            return;
+        }
+        int total = carried.getCount();
+        int n = valid.size();
+        int base = total / n;
+        int rem = total % n;
+        for (int i = 0; i < n; i++) {
+            int k = base + (i < rem ? 1 : 0);
+            if (k <= 0) continue;
+            int idx = valid.get(i);
+            int now = mc.player.inventoryMenu.getCarried().getCount();
+            if (k >= now) {
+                service.cursorClick(mc, idx, 0);
+            } else {
+                for (int j = 0; j < k; j++) service.cursorClick(mc, idx, 1);
+            }
+        }
     }
 
     @Override
@@ -664,7 +760,6 @@ public final class TerminalScreen extends Screen {
     }
 
     private void openIngredientEditor(List<Holder<Item>> opts) {
-        savedQuery = searchBox != null ? searchBox.getValue() : "";
         openingChild = true;
         minecraft.setScreen(new IngredientScreen(this, opts));
     }

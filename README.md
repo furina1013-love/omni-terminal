@@ -47,6 +47,8 @@ Minecraft Java 版 **26.1.2** 的 **Fabric 客户端模组**：扫描附近容�
 | `showCraftingTab` | 是否显示合成页签 |
 | `craftOutputToContainer` | 合成成品去向：false（默认）放进背包，true 自动存入附近容器（合成页也有同名开关按钮） |
 | `settleTicks` | 容器点击后等待服务端确认的 tick 数（0-10，默认 2），延迟高可调大 |
+| `craftAmount` / `craftAmountByItems` | 合成页"数量"的数值与单位（false=合成次数，true=成品个数） |
+| `showCraftableCount` | 合成页是否显示"可合成 N 次"（合成页也有"可做:开/关"按钮） |
 | `shareChestTrackerCache` | 是否与 [Chest Tracker（箱子追踪）](https://modrinth.com/mod/chest-tracker-port) 共享缓存（默认 false）：开启后扫描优先用它的记忆库，读到的新内容也会写回；需安装 chesttracker 模组 |
 
 > **配置模组兼容性**：配置文件是独立的 `config/omni-terminal.json`，不依赖 Cloth Config / YACL 等配置库，也不会与它们冲突（它们各自管理自己的配置文件）。安装 [Mod Menu](https://modrinth.com/mod/modmenu) 后，本模组会在模组列表显示"配置"按钮，提供游戏内配置界面；未安装 Mod Menu 时不影响任何功能。

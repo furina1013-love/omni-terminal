@@ -30,6 +30,7 @@ import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.crafting.display.RecipeDisplayEntry;
 import net.minecraft.world.item.crafting.display.RecipeDisplayId;
 import net.minecraft.world.item.crafting.display.ShapedCraftingRecipeDisplay;
@@ -53,7 +54,7 @@ public final class StorageService {
     public enum Mode { IDLE, SCANNING, TAKING, DEPOSITING, CRAFTING }
 
     public record Snapshot(BlockPos pos, List<ItemStack> slots, String label) {}
-    public record ItemEntry(ItemStack icon, Component name, long total, int containers) {}
+    public record ItemEntry(ItemStack icon, Component name, long total, int containers, String searchText) {}
     public record RecipeEntry(RecipeDisplayId id, ItemStack result, List<Ingredient> requirements, boolean craftable) {}
     public record RecipeGroup(ItemStack result, List<RecipeEntry> variants) {}
     private record Click(int slot, int button, ContainerInput input) {}
@@ -111,6 +112,8 @@ public final class StorageService {
     // 合成
     private int craftStep;
     private int craftIterations;
+    private int craftTarget;
+    private int craftTaken;
     private int craftSettle;
     private int craftEmptyTicks;
     private long craftDeadline;
@@ -138,9 +141,7 @@ public final class StorageService {
         String[] tokens = tokens(query);
         List<ItemEntry> out = new ArrayList<>();
         for (ItemEntry e : items) {
-            String name = e.name().getString().toLowerCase(Locale.ROOT);
-            String id = BuiltInRegistries.ITEM.getKey(e.icon().getItem()).toString().toLowerCase(Locale.ROOT);
-            if (matches(tokens, name, id)) out.add(e);
+            if (matches(tokens, e.searchText(), "")) out.add(e);
         }
         return out;
     }
@@ -449,7 +450,14 @@ public final class StorageService {
         List<ItemEntry> list = new ArrayList<>();
         for (int i = 0; i < icons.size(); i++) {
             ItemStack icon = icons.get(i);
-            list.add(new ItemEntry(icon, icon.getHoverName(), totals.get(i)[0], (int) totals.get(i)[1]));
+            StringBuilder sb = new StringBuilder();
+            sb.append(icon.getHoverName().getString().toLowerCase(Locale.ROOT)).append(' ');
+            sb.append(BuiltInRegistries.ITEM.getKey(icon.getItem()).toString().toLowerCase(Locale.ROOT)).append(' ');
+            for (Holder<Enchantment> h : icon.getEnchantments().keySet()) {
+                sb.append(h.value().description().getString().toLowerCase(Locale.ROOT)).append(' ');
+                h.unwrapKey().ifPresent(k -> sb.append(k.identifier().toString().toLowerCase(Locale.ROOT)).append(' '));
+            }
+            list.add(new ItemEntry(icon, icon.getHoverName(), totals.get(i)[0], (int) totals.get(i)[1], sb.toString()));
         }
         list.sort(Comparator.comparing(ie -> ie.name().getString().toLowerCase(Locale.ROOT)));
         items.clear();
@@ -723,24 +731,62 @@ public final class StorageService {
         return plan;
     }
 
-    /** 用现有库存（附近容器 + 背包）最多能合成多少次，上限 64。 */
+    /** 用现有库存（附近容器 + 背包）最多能合成多少次（显示用，上限 9999；按材料组可用总量估算）。 */
     public int maxCraftable(Minecraft mc, RecipeEntry entry) {
         if (mc.player == null) return 0;
-        return maxCrafts(entry.requirements(), availableItems(mc));
+        Map<Item, Long> available = availableItems(mc);
+        List<List<Holder<Item>>> groups = new ArrayList<>();
+        List<Integer> needs = new ArrayList<>();
+        for (Ingredient ing : entry.requirements()) {
+            List<Holder<Item>> ord = CraftPrefs.ordered(ing.items().toList());
+            int found = -1;
+            for (int i = 0; i < groups.size(); i++) {
+                if (sameItems(groups.get(i), ord)) {
+                    found = i;
+                    break;
+                }
+            }
+            if (found >= 0) needs.set(found, needs.get(found) + 1);
+            else {
+                groups.add(ord);
+                needs.add(1);
+            }
+        }
+        long best = Long.MAX_VALUE;
+        for (int i = 0; i < groups.size(); i++) {
+            long sum = 0;
+            for (Holder<Item> h : groups.get(i)) sum += available.getOrDefault(h.value(), 0L);
+            best = Math.min(best, sum / Math.max(1, needs.get(i)));
+        }
+        if (best == Long.MAX_VALUE) return 0;
+        return (int) Math.min(9999L, best);
     }
 
-    private static int maxCrafts(List<Ingredient> reqs, Map<Item, Long> available) {
+    private static boolean sameItems(List<Holder<Item>> a, List<Holder<Item>> b) {
+        if (a.size() != b.size()) return false;
+        for (Holder<Item> x : a) {
+            boolean ok = false;
+            for (Holder<Item> y : b) {
+                if (x.value() == y.value()) {
+                    ok = true;
+                    break;
+                }
+            }
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    /** 精确计算最多能合成多少次（贪心规划，上限 cap）。 */
+    private static int maxCraftsExact(List<Ingredient> reqs, Map<Item, Long> available, int cap) {
         long total = 0;
         for (long v : available.values()) total += v;
-        int hi = (int) Math.min(64L, total / Math.max(1, reqs.size()));
+        int hi = (int) Math.min(cap, total / Math.max(1, reqs.size()));
         int lo = 0;
         while (lo < hi) {
             int mid = (lo + hi + 1) / 2;
-            if (planIngredients(repeat(reqs, mid), available) != null) {
-                lo = mid;
-            } else {
-                hi = mid - 1;
-            }
+            if (planIngredients(repeat(reqs, mid), available) != null) lo = mid;
+            else hi = mid - 1;
         }
         return lo;
     }
@@ -751,22 +797,51 @@ public final class StorageService {
         return out;
     }
 
+    /** 合成全部：最多按 64 次一批处理；合成一次：1 次。 */
     public void requestCraft(Minecraft mc, RecipeEntry entry, boolean max) {
         if (entry == null || mc.player == null) return;
         if (mode != Mode.IDLE) {
             pendingRequests.add(() -> requestCraft(mc, entry, max));
             return;
         }
-        if (!quickShulker || craftingTablePos == null) {
-            status = "需要快捷潜影盒与附近的工作台";
+        if (!readyToCraft(mc)) return;
+        int crafts = 1;
+        if (max) {
+            crafts = Math.min(64, maxCraftsExact(entry.requirements(), availableItems(mc), 1024));
+        }
+        beginCraft(mc, entry, crafts);
+    }
+
+    /** 按指定数量合成：byItems=true 时 amount 是成品个数（向上取整为次数），否则是合成次数。 */
+    public void requestCraftAmount(Minecraft mc, RecipeEntry entry, int amount, boolean byItems) {
+        if (entry == null || mc.player == null) return;
+        if (mode != Mode.IDLE) {
+            pendingRequests.add(() -> requestCraftAmount(mc, entry, amount, byItems));
             return;
         }
-        Map<Item, Long> available = availableItems(mc);
-        int crafts = max ? maxCrafts(entry.requirements(), available) : 1;
+        if (!readyToCraft(mc)) return;
+        int perCraft = Math.max(1, entry.result().getCount());
+        int crafts = byItems ? (amount + perCraft - 1) / perCraft : amount;
+        crafts = Math.max(1, crafts);
+        int max = maxCraftsExact(entry.requirements(), availableItems(mc), 1024);
+        crafts = Math.min(crafts, Math.min(1024, max));
+        beginCraft(mc, entry, crafts);
+    }
+
+    private boolean readyToCraft(Minecraft mc) {
+        if (!quickShulker || craftingTablePos == null) {
+            status = "需要快捷潜影盒与附近的工作台";
+            return false;
+        }
+        return true;
+    }
+
+    private void beginCraft(Minecraft mc, RecipeEntry entry, int crafts) {
         if (crafts <= 0) {
             status = "材料不足";
             return;
         }
+        Map<Item, Long> available = availableItems(mc);
         Map<Item, Integer> plan = planIngredients(repeat(entry.requirements(), crafts), available);
         if (plan == null) {
             status = "材料不足";
@@ -776,13 +851,15 @@ public final class StorageService {
         craftOutputRef = entry.result().copy();
         craftedBefore = countInPlayerComponents(mc, craftOutputRef);
         craftRecipeId = entry.id();
-        craftUseMax = max;
+        craftUseMax = true;
+        craftTarget = crafts;
+        craftTaken = 0;
         craftStep = 0;
         craftIterations = 0;
         craftSettle = 0;
         takeJobActive = false;
         mode = Mode.CRAFTING;
-        status = "合成中...";
+        status = "合成中 " + crafts + " 次...";
     }
 
     private void tickCraft(Minecraft mc) {
@@ -859,7 +936,7 @@ public final class StorageService {
         }
     }
 
-    /** 取走结果槽并继续：只要服务端还给出下一个结果就继续取（"合成全部"）。 */
+    /** 取走结果槽并继续：直到达到目标次数；合成格空了但次数未到则再放一次配方。 */
     private void tickCraftTakeResult(Minecraft mc) {
         ContainerSession s = session;
         if (s == null || s.phase() != ContainerSession.Phase.SYNCED || s.menu() == null) {
@@ -868,7 +945,7 @@ public final class StorageService {
         }
         ItemStack result = s.menu().slots.get(0).getItem();
         if (!result.isEmpty()) {
-            if (craftIterations >= 64) {
+            if (craftTaken >= craftTarget) {
                 s.close(mc);
                 session = null;
                 finishCraft(mc, null);
@@ -877,7 +954,7 @@ public final class StorageService {
             takeCraftResult(mc, s);
             return;
         }
-        // 结果槽为空：若合成格也已经空了，说明确实没有下一份了
+        // 结果槽为空：若合成格也已经空了，说明这一批做完了
         boolean gridEmpty = true;
         for (int i = 1; i <= 9 && i < s.menu().slots.size(); i++) {
             if (!s.menu().slots.get(i).getItem().isEmpty()) {
@@ -887,6 +964,14 @@ public final class StorageService {
         }
         craftEmptyTicks++;
         if (gridEmpty || craftEmptyTicks >= 15 || System.currentTimeMillis() > craftDeadline) {
+            if (craftTaken < craftTarget) {
+                // 次数还没到：让服务端用背包里剩下的材料再放一批
+                mc.gameMode.handlePlaceRecipe(s.menu().containerId, craftRecipeId, true);
+                craftEmptyTicks = 0;
+                craftDeadline = System.currentTimeMillis() + 4000L;
+                craftStep = 2;
+                return;
+            }
             s.close(mc);
             session = null;
             finishCraft(mc, null);
@@ -896,6 +981,7 @@ public final class StorageService {
     private void takeCraftResult(Minecraft mc, ContainerSession s) {
         mc.gameMode.handleContainerInput(s.menu().containerId, 0, 0, ContainerInput.QUICK_MOVE, mc.player);
         craftIterations++;
+        craftTaken++;
         craftEmptyTicks = 0;
         craftDeadline = System.currentTimeMillis() + 4000L;
         craftStep = 3;
@@ -916,9 +1002,26 @@ public final class StorageService {
             mode = Mode.DEPOSITING;
             status = "合成完成，存入容器中...";
         } else {
-            status = message != null ? message : "合成完成";
+            status = message != null ? message : "合成完成（" + craftTaken + " 次）";
         }
         rebuildRecipes(mc);
+    }
+
+    /** 附近容器的剩余空间：{空格子数, 还能放入的物品总数}。 */
+    public long[] containerFreeSpace() {
+        long emptySlots = 0;
+        long capacity = 0;
+        for (Snapshot s : snapshots.values()) {
+            for (ItemStack st : s.slots()) {
+                if (st.isEmpty()) {
+                    emptySlots++;
+                    capacity += 64;
+                } else {
+                    capacity += Math.max(0, st.getMaxStackSize() - st.getCount());
+                }
+            }
+        }
+        return new long[]{emptySlots, capacity};
     }
 
     // ------------------------------------------------------------------ 存入（背包 → 附近容器）
@@ -955,12 +1058,16 @@ public final class StorageService {
         List<BlockPos> others = new ArrayList<>();
         for (Snapshot s : snapshots.values()) {
             boolean has = false;
+            boolean space = false;
             for (ItemStack st : s.slots()) {
-                if (!st.isEmpty() && ItemStack.isSameItemSameComponents(st, ref)) {
+                if (st.isEmpty()) {
+                    space = true;
+                } else if (ItemStack.isSameItemSameComponents(st, ref)) {
                     has = true;
-                    break;
+                    if (st.getCount() < st.getMaxStackSize()) space = true;
                 }
             }
+            if (!space) continue; // 快照显示该容器已满，跳过
             (has ? same : others).add(s.pos());
         }
         depositQueue.addAll(same);
