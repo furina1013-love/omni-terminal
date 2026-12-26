@@ -1,5 +1,7 @@
 package com.omniterm;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +36,10 @@ public final class TerminalScreen extends Screen {
     private int scroll;
     private Item selectedRecipeItem;
     private int selectedVariant;
+    private final Deque<Runnable> pendingActions = new ArrayDeque<>();
+    private boolean dragging;
+    private boolean dragShift;
+    private int lastDragKey = -1;
 
     private int left;
     private int top;
@@ -378,6 +384,9 @@ public final class TerminalScreen extends Screen {
             int row = (int) Math.floor((my - gridY) / CELL);
             int idx = scroll * cols + row * cols + col;
             if (searchBox != null) setFocused(searchBox);
+            dragging = true;
+            dragShift = shift;
+            lastDragKey = -1;
             if (craftTab && cfg.showCraftingTab) {
                 List<StorageService.RecipeGroup> list = service.filteredRecipeGroups(query());
                 if (idx < list.size()) {
@@ -400,6 +409,9 @@ public final class TerminalScreen extends Screen {
         }
         int invIdx = inventoryIndexAt(mx, my);
         if (invIdx >= 0 && minecraft != null && minecraft.player != null) {
+            dragging = true;
+            dragShift = shift;
+            lastDragKey = -1;
             if (carrying) {
                 service.cursorClick(minecraft, invIdx, button == 1 ? 1 : 0);
             } else if (shift) {
@@ -412,6 +424,74 @@ public final class TerminalScreen extends Screen {
             return true;
         }
         return super.mouseClicked(event, doubleClick);
+    }
+
+    @Override
+    public boolean mouseDragged(MouseButtonEvent event, double dragX, double dragY) {
+        if (!dragging || minecraft == null || minecraft.player == null) {
+            return super.mouseDragged(event, dragX, dragY);
+        }
+        double mx = event.x();
+        double my = event.y();
+        boolean shift = event.hasShiftDown() || dragShift;
+        int invIdx = inventoryIndexAt(mx, my);
+        if (invIdx >= 0) {
+            int key = 0x10000 + invIdx;
+            if (key != lastDragKey) {
+                lastDragKey = key;
+                if (shift && !service.isCarrying(minecraft)) {
+                    ItemStack st = minecraft.player.getInventory().getItem(invIdx);
+                    if (!st.isEmpty()) {
+                        int slot = invIdx;
+                        pendingActions.add(() -> depositSlot(slot));
+                    }
+                } else if (service.isCarrying(minecraft)) {
+                    service.cursorClick(minecraft, invIdx, 1);
+                }
+            }
+            return true;
+        }
+        if (mx >= gridX && mx < gridX + gridW && my >= gridY && my < gridY + gridH) {
+            int col = (int) Math.floor((mx - gridX) / CELL);
+            int row = (int) Math.floor((my - gridY) / CELL);
+            int idx = scroll * cols + row * cols + col;
+            if (idx != lastDragKey) {
+                lastDragKey = idx;
+                boolean showCraft = craftTab && cfg.showCraftingTab;
+                if (shift && !showCraft) {
+                    List<StorageService.ItemEntry> list = service.filteredItems(query());
+                    if (idx < list.size()) {
+                        Item item = list.get(idx).item();
+                        pendingActions.add(() -> service.requestTakeToCursor(minecraft, item, 0, true));
+                    }
+                }
+            }
+            return true;
+        }
+        lastDragKey = -1;
+        return true;
+    }
+
+    @Override
+    public boolean mouseReleased(MouseButtonEvent event) {
+        dragging = false;
+        lastDragKey = -1;
+        return super.mouseReleased(event);
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+        if (minecraft == null || minecraft.player == null) return;
+        if (service.mode() == StorageService.Mode.IDLE && !pendingActions.isEmpty()) {
+            pendingActions.poll().run();
+        }
+    }
+
+    private void depositSlot(int invIdx) {
+        if (minecraft == null || minecraft.player == null) return;
+        ItemStack st = minecraft.player.getInventory().getItem(invIdx);
+        if (!st.isEmpty()) service.requestDeposit(minecraft, invIdx, st, st.getCount(), false);
     }
 
     @Override
@@ -434,6 +514,8 @@ public final class TerminalScreen extends Screen {
 
     @Override
     public void removed() {
+        pendingActions.clear();
+        dragging = false;
         service.cancel(minecraft);
         if (minecraft != null && minecraft.player != null) service.returnCarriedToInventory(minecraft);
         super.removed();
