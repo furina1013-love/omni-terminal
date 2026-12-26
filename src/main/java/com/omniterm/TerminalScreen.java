@@ -27,7 +27,7 @@ public final class TerminalScreen extends Screen {
     private static final int INFO_W = 150;
     private static final int TOP_AREA = 44;
     private static final int HELP_AREA = 18;
-    private static final int MIN_PANEL_H = 236;
+    private static final int MIN_PANEL_H = 272;
 
     private final StorageService service = StorageService.get();
     private final OmniConfig cfg = OmniConfig.get();
@@ -66,6 +66,8 @@ public final class TerminalScreen extends Screen {
     private int craftAllX;
     private int switchX;
     private int switchY;
+    private int outputX;
+    private int outputY;
 
     public TerminalScreen() {
         super(Component.literal("Omni Terminal"));
@@ -98,10 +100,12 @@ public final class TerminalScreen extends Screen {
         refreshX = infoX;
         refreshY = top + panelH - HELP_AREA - 16;
         craftOnceX = infoX;
-        craftOnceY = gridY + 140;
+        craftOnceY = gridY + 158;
         craftAllX = infoX + 70;
         switchX = infoX + 86;
         switchY = gridY + 84;
+        outputX = infoX;
+        outputY = gridY + 174;
 
         searchBox = new EditBox(font, gridX, top + 24, gridW, 14, Component.literal("搜索"));
         searchBox.setHint(Component.literal("搜索物品 / 配方..."));
@@ -132,14 +136,14 @@ public final class TerminalScreen extends Screen {
     @Override
     public void extractRenderState(GuiGraphicsExtractor gg, int mouseX, int mouseY, float delta) {
         gg.fill(left, top, left + panelW, top + panelH, 0xF012161C);
-        gg.outline(left, top, left + panelW, top + panelH, 0xFF3E7CB8);
+        gg.outline(left, top, panelW, panelH, 0xFF3E7CB8);
         gg.text(font, Component.literal("OMNI TERMINAL · 全息终端"), gridX, top + 8, 0xFF8FD3FF);
 
         drawTab(gg, tabItemsX, tabY, "物品", !craftTab);
         if (cfg.showCraftingTab) drawTab(gg, tabCraftX, tabY, "合成", craftTab);
 
         gg.fill(gridX - 2, gridY - 2, gridX + gridW + 2, gridY + gridH + 2, 0xFF0B0E12);
-        gg.outline(gridX - 2, gridY - 2, gridX + gridW + 2, gridY + gridH + 2, 0xFF2B4A6B);
+        gg.outline(gridX - 2, gridY - 2, gridW + 4, gridH + 4, 0xFF2B4A6B);
 
         String q = query();
         boolean showCraft = craftTab && cfg.showCraftingTab;
@@ -161,7 +165,7 @@ public final class TerminalScreen extends Screen {
             int y = gridY + row * CELL;
             boolean hover = mouseX >= x && mouseX < x + CELL && mouseY >= y && mouseY < y + CELL;
             gg.fill(x, y, x + CELL, y + CELL, hover ? 0xFF2E4258 : 0xFF1B2430);
-            gg.outline(x, y, x + CELL, y + CELL, 0xFF2A3644);
+            gg.outline(x, y, CELL, CELL, 0xFF2A3644);
             if (showCraft) {
                 StorageService.RecipeGroup g = groupList.get(idx);
                 gg.item(g.result(), x + 1, y + 1);
@@ -172,7 +176,7 @@ public final class TerminalScreen extends Screen {
                     for (StorageService.RecipeEntry v : g.variants()) if (v.craftable()) { any = true; break; }
                     if (!any) gg.fill(x, y, x + CELL, y + CELL, 0x90000000);
                 }
-                if (selectedRecipeItem == g.result().getItem()) gg.outline(x, y, x + CELL, y + CELL, 0xFFFFD36E);
+                if (selectedRecipeItem == g.result().getItem()) gg.outline(x, y, CELL, CELL, 0xFFFFD36E);
                 if (hover) gg.setTooltipForNextFrame(font, g.result(), mouseX, mouseY);
             } else {
                 StorageService.ItemEntry e = itemList.get(idx);
@@ -254,47 +258,64 @@ public final class TerminalScreen extends Screen {
         if (g.variants().size() > 1) {
             drawButton(gg, switchX, switchY, 64, 13, "切换配方", inRect(mouseX, mouseY, switchX, switchY, 64, 13), true);
         }
-        // 材料图标（按物品聚合）
         Map<Item, Integer> need = new LinkedHashMap<>();
         for (Ingredient ing : variant.requirements()) {
             Holder<Item> first = ing.items().findFirst().orElse(null);
             if (first != null) need.merge(first.value(), 1, Integer::sum);
         }
+        Map<Item, Long> have = service.availableItems(minecraft);
         int ix = infoX;
         int shown = 0;
         for (Map.Entry<Item, Integer> en : need.entrySet()) {
             if (shown >= 8) break;
             int iy = gridY + 104;
             gg.fill(ix, iy, ix + CELL, iy + CELL, 0xFF1B2430);
-            gg.outline(ix, iy, ix + CELL, iy + CELL, 0xFF2A3644);
+            gg.outline(ix, iy, CELL, CELL, 0xFF2A3644);
             ItemStack st = new ItemStack(en.getKey());
             gg.item(st, ix + 1, iy + 1);
             String c = countText(en.getValue());
             gg.text(font, c, ix + CELL - 1 - font.width(c), iy + CELL - 9, 0xFFFFFFFF, true);
-            if (inRect(mouseX, mouseY, ix, iy, CELL, CELL)) gg.setTooltipForNextFrame(font, st, mouseX, mouseY);
+            if (inRect(mouseX, mouseY, ix, iy, CELL, CELL)) {
+                long hv = have.getOrDefault(en.getKey(), 0L);
+                gg.setTooltipForNextFrame(Component.literal(st.getHoverName().getString() + " 需要 " + en.getValue() + "，已有 " + hv), mouseX, mouseY);
+            }
             ix += CELL;
             shown++;
         }
-        gg.text(font, Component.literal(variant.craftable() ? "材料充足" : "材料不足"), infoX, gridY + 124,
-                variant.craftable() ? 0xFF7FD17F : 0xFFD17F7F);
+        int line = 0;
+        for (Map.Entry<Item, Integer> en : need.entrySet()) {
+            if (line >= 3) {
+                gg.text(font, Component.literal("… 共 " + need.size() + " 种材料"), infoX, gridY + 122 + line * 10, 0xFFB0B8C4);
+                break;
+            }
+            long hv = have.getOrDefault(en.getKey(), 0L);
+            String name = trim(new ItemStack(en.getKey()).getHoverName().getString(), 64);
+            String txt = name + " 需" + en.getValue() + " 有" + hv;
+            gg.text(font, Component.literal(trim(txt, INFO_W)), infoX, gridY + 122 + line * 10,
+                    hv >= en.getValue() ? 0xFF7FD17F : 0xFFD17F7F);
+            line++;
+        }
         drawButton(gg, craftOnceX, craftOnceY, 66, 14, "合成一次",
                 inRect(mouseX, mouseY, craftOnceX, craftOnceY, 66, 14), variant.craftable());
         drawButton(gg, craftAllX, craftOnceY, 80, 14, "合成全部",
                 inRect(mouseX, mouseY, craftAllX, craftOnceY, 80, 14), variant.craftable());
+        boolean toContainer = OmniConfig.get().craftOutputToContainer;
+        drawButton(gg, outputX, outputY, 130, 14, toContainer ? "成品 → 容器" : "成品 → 背包",
+                inRect(mouseX, mouseY, outputX, outputY, 130, 14), true);
     }
 
     private void drawButton(GuiGraphicsExtractor gg, int x, int y, int w, int h, String label, boolean hover, boolean enabled) {
         int bg = !enabled ? 0xFF141A20 : (hover ? 0xFF2A5A8C : 0xFF1B3550);
         int border = enabled ? 0xFF4A90D9 : 0xFF2A3644;
         gg.fill(x, y, x + w, y + h, bg);
-        gg.outline(x, y, x + w, y + h, border);
+        gg.outline(x, y, w, h, border);
         gg.centeredText(font, Component.literal(label), x + w / 2, y + (h - 8) / 2, enabled ? 0xFFFFFFFF : 0xFF6A7480);
     }
 
     private void drawSlot(GuiGraphicsExtractor gg, ItemStack stack, int x, int y, int mouseX, int mouseY) {
         boolean hover = mouseX >= x && mouseX < x + CELL && mouseY >= y && mouseY < y + CELL;
         gg.fill(x, y, x + CELL, y + CELL, hover ? 0xFF2E4258 : 0xFF1B2430);
-        gg.outline(x, y, x + CELL, y + CELL, 0xFF2A3644);
+        gg.outline(x, y, CELL, CELL, 0xFF2A3644);
         if (!stack.isEmpty()) {
             gg.item(stack, x + 1, y + 1);
             if (stack.getCount() > 1) {
@@ -307,7 +328,7 @@ public final class TerminalScreen extends Screen {
 
     private void drawTab(GuiGraphicsExtractor gg, int x, int y, String label, boolean active) {
         gg.fill(x, y, x + 42, y + 14, active ? 0xFF2A5A8C : 0xFF16222E);
-        gg.outline(x, y, x + 42, y + 14, active ? 0xFF6FB6FF : 0xFF2B4A6B);
+        gg.outline(x, y, 42, 14, active ? 0xFF6FB6FF : 0xFF2B4A6B);
         gg.centeredText(font, Component.literal(label), x + 21, y + 3, active ? 0xFFFFFFFF : 0xFF9FB0C2);
     }
 
@@ -372,6 +393,12 @@ public final class TerminalScreen extends Screen {
                     service.requestCraft(minecraft, variant, true);
                     return true;
                 }
+            }
+            if (inRect(mx, my, outputX, outputY, 130, 14)) {
+                OmniConfig c = OmniConfig.get();
+                c.craftOutputToContainer = !c.craftOutputToContainer;
+                OmniConfig.save();
+                return true;
             }
             StorageService.RecipeGroup g = selectedGroup();
             if (g != null && g.variants().size() > 1 && inRect(mx, my, switchX, switchY, 64, 13)) {

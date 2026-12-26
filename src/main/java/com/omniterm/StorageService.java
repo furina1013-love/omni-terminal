@@ -59,8 +59,7 @@ public final class StorageService {
     private record Click(int slot, int button, ContainerInput input) {}
 
     private static int sessionTimeoutMs() { return OmniConfig.get().openTimeoutMs; }
-    private static final int CLICKS_PER_TICK = 8;
-    private static final int SETTLE_TICKS = 5;
+    private static final int CLICKS_PER_TICK = 16;
 
     private Mode mode = Mode.IDLE;
     private String status = "就绪";
@@ -115,6 +114,8 @@ public final class StorageService {
     private boolean craftUseMax;
     private RecipeDisplayId craftRecipeId;
     private Deque<Map.Entry<Item, Integer>> craftPlan;
+    private Item craftOutputItem;
+    private long craftedBefore;
 
     private StorageService() {}
 
@@ -480,7 +481,7 @@ public final class StorageService {
             }
             if (clicks.isEmpty()) {
                 settling = true;
-                settleTicks = SETTLE_TICKS;
+                settleTicks = OmniConfig.get().settleTicks;
             }
         } else if (s.phase() == ContainerSession.Phase.FAILED || s.phase() == ContainerSession.Phase.CLOSED) {
             s.abort(mc);
@@ -605,7 +606,7 @@ public final class StorageService {
         recipeGroups = groups;
     }
 
-    private Map<Item, Long> availableItems(Minecraft mc) {
+    public Map<Item, Long> availableItems(Minecraft mc) {
         Map<Item, Long> map = new HashMap<>();
         for (Snapshot s : snapshots.values()) {
             for (ItemStack st : s.slots()) {
@@ -650,6 +651,8 @@ public final class StorageService {
             return;
         }
         craftPlan = new ArrayDeque<>(plan.entrySet());
+        craftOutputItem = entry.result().getItem();
+        craftedBefore = countInPlayer(mc, craftOutputItem);
         craftRecipeId = entry.id();
         craftUseMax = max;
         craftStep = 0;
@@ -750,8 +753,15 @@ public final class StorageService {
         craftPlan = null;
         takeJobActive = false;
         mode = Mode.IDLE;
-        status = message != null ? message : "合成完成";
         rebuildItems();
+        long crafted = craftOutputItem != null ? countInPlayer(mc, craftOutputItem) - craftedBefore : 0;
+        if (message == null && crafted > 0 && OmniConfig.get().craftOutputToContainer) {
+            beginDeposit(mc, -1, new ItemStack(craftOutputItem), crafted, true);
+            mode = Mode.DEPOSITING;
+            status = "合成完成，存入容器中...";
+        } else {
+            status = message != null ? message : "合成完成";
+        }
         rebuildRecipes(mc);
     }
 
@@ -842,7 +852,7 @@ public final class StorageService {
             }
             if (clicks.isEmpty()) {
                 settling = true;
-                settleTicks = SETTLE_TICKS;
+                settleTicks = OmniConfig.get().settleTicks;
             }
         } else if (s.phase() == ContainerSession.Phase.FAILED || s.phase() == ContainerSession.Phase.CLOSED) {
             s.abort(mc);
@@ -867,8 +877,13 @@ public final class StorageService {
             for (int j = containerSlots; j < menu.slots.size() && need > 0; j++) {
                 ItemStack st = menu.slots.get(j).getItem();
                 if (st.isEmpty() || !ItemStack.isSameItemSameComponents(st, depositRef)) continue;
-                clicks.add(new Click(j, 0, ContainerInput.QUICK_MOVE));
-                need -= st.getCount();
+                if (need >= st.getCount()) {
+                    clicks.add(new Click(j, 0, ContainerInput.QUICK_MOVE));
+                    need -= st.getCount();
+                } else {
+                    addPartialDepositClicks(menu, containerSlots, j, st, (int) need);
+                    need = 0;
+                }
             }
             return;
         }

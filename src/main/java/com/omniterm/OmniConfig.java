@@ -30,11 +30,15 @@ public final class OmniConfig {
     /** true：每次打开终端都重新遍历容器；false：先用上次缓存，点"重新扫描"才刷新。 */
     public boolean rescanOnOpen = false;
     /** 打开单个容器/工作台的超时（毫秒，200-5000）。 */
-    public int openTimeoutMs = 800;
+    public int openTimeoutMs = 600;
     /** 是否在终端底部显示玩家背包面板（点击可存入附近容器）。 */
     public boolean showInventory = true;
     /** 是否显示合成页签。 */
     public boolean showCraftingTab = true;
+    /** 合成成品后：false 放进背包（默认），true 自动存入附近容器。 */
+    public boolean craftOutputToContainer = false;
+    /** 容器点击后等待服务端确认的 tick 数（0-10），网络延迟高时可调大。 */
+    public int settleTicks = 2;
 
     public static OmniConfig get() {
         return instance;
@@ -71,5 +75,19 @@ public final class OmniConfig {
         gridRows = Math.max(3, Math.min(8, gridRows));
         scanRadius = Math.max(2.0, Math.min(64.0, scanRadius));
         openTimeoutMs = Math.max(200, Math.min(5000, openTimeoutMs));
+        settleTicks = Math.max(0, Math.min(10, settleTicks));
+    }
+
+    /** 把当前配置写回 config/omni-terminal.json（Mod Menu 配置界面修改后调用）。 */
+    public static void save() {
+        Path path = FabricLoader.getInstance().getConfigDir().resolve("omni-terminal.json");
+        try {
+            if (path.getParent() != null) Files.createDirectories(path.getParent());
+            try (Writer w = Files.newBufferedWriter(path, StandardCharsets.UTF_8)) {
+                GSON.toJson(instance, w);
+            }
+        } catch (Exception e) {
+            OmniTerminal.LOGGER.warn("Failed to save {}: {}", path, e.toString());
+        }
     }
 }

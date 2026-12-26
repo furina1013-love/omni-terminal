@@ -13,7 +13,8 @@
   "license": "MIT",
   "environment": "client",
   "entrypoints": {
-    "client": ["com.omniterm.OmniTerminal"]
+    "client": ["com.omniterm.OmniTerminal"],
+    "modmenu": ["com.omniterm.ModMenuIntegration"]
   },
   "mixins": ["omni-terminal.mixins.json"],
   "depends": {
@@ -23,6 +24,7 @@
     "fabric-api": "*"
   },
   "suggests": {
-    "quickshulker": "*"
+    "quickshulker": "*",
+    "modmenu": "*"
   }
 }
