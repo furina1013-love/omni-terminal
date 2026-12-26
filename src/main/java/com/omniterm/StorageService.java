@@ -74,6 +74,10 @@ public final class StorageService {
 
     private ContainerSession session;
     private int lastClosedId = -1;
+    /** 物品（物品+组件）最近一次从哪个容器拿出来的，用于"哪里拿的放回哪里"。 */
+    private final java.util.List<Origin> origins = new java.util.ArrayList<>();
+
+    private record Origin(ItemStack ref, BlockPos pos) {}
     private long lastClosedAt;
 
     private boolean quickShulker;
@@ -191,6 +195,7 @@ public final class StorageService {
                 items.clear();
                 recipes = new ArrayList<>();
                 recipeGroups = new ArrayList<>();
+                origins.clear();
             }
             lastDimension = null;
             reset();
@@ -202,6 +207,7 @@ public final class StorageService {
             items.clear();
             recipes = new ArrayList<>();
             recipeGroups = new ArrayList<>();
+            origins.clear();
         }
         lastDimension = dim;
         if (mode == Mode.IDLE) {
@@ -622,6 +628,7 @@ public final class StorageService {
             takeMoved += moved;
             takeRemaining = Math.max(0, takeRemaining - moved);
             if (moved <= 0 && takeBefore > 0) takeFull = true;
+            if (moved > 0) recordOrigin(takeRef, s.pos());
             Snapshot snap = snapshotFromMenu(mc, s, menu);
             if (snap != null) {
                 snapshots.put(s.pos(), snap);
@@ -1054,23 +1061,34 @@ public final class StorageService {
         settleTicks = 0;
         clicks.clear();
         depositQueue.clear();
-        List<BlockPos> same = new ArrayList<>();
+        BlockPos origin = originOf(ref);
+        BlockPos originPos = null;
+        List<BlockPos> stackable = new ArrayList<>();
         List<BlockPos> others = new ArrayList<>();
         for (Snapshot s : snapshots.values()) {
-            boolean has = false;
+            boolean canStack = false;
             boolean space = false;
             for (ItemStack st : s.slots()) {
                 if (st.isEmpty()) {
                     space = true;
                 } else if (ItemStack.isSameItemSameComponents(st, ref)) {
-                    has = true;
-                    if (st.getCount() < st.getMaxStackSize()) space = true;
+                    if (st.getCount() < st.getMaxStackSize()) {
+                        canStack = true;
+                        space = true;
+                    }
                 }
             }
-            if (!space) continue; // 快照显示该容器已满，跳过
-            (has ? same : others).add(s.pos());
+            if (!space) continue; // 快照显示该容器已满或无法堆叠同种物品，跳过
+            if (s.pos().equals(origin)) {
+                originPos = s.pos();        // 第一优先：放回原来拿出来的容器
+            } else if (canStack) {
+                stackable.add(s.pos());     // 第二优先：已有同类且还能堆叠的容器
+            } else {
+                others.add(s.pos());        // 其余有空间的容器
+            }
         }
-        depositQueue.addAll(same);
+        if (originPos != null) depositQueue.add(originPos);
+        depositQueue.addAll(stackable);
         depositQueue.addAll(others);
         depositJobActive = true;
     }
@@ -1232,6 +1250,20 @@ public final class StorageService {
             if (!st.isEmpty() && ItemStack.isSameItemSameComponents(st, ref)) n += st.getCount();
         }
         return n;
+    }
+
+    private void recordOrigin(ItemStack ref, BlockPos pos) {
+        if (ref == null || ref.isEmpty()) return;
+        origins.removeIf(o -> ItemStack.isSameItemSameComponents(o.ref(), ref));
+        origins.add(0, new Origin(ref.copyWithCount(1), pos));
+        while (origins.size() > 512) origins.remove(origins.size() - 1);
+    }
+
+    private BlockPos originOf(ItemStack ref) {
+        for (Origin o : origins) {
+            if (ItemStack.isSameItemSameComponents(o.ref(), ref)) return o.pos();
+        }
+        return null;
     }
 
     private static boolean shareChestTracker() {
