@@ -33,7 +33,7 @@ public final class OmniConfig {
     /** true：每次打开终端都重新遍历容器；false：先用上次缓存，点"重新扫描"才刷新。 */
     public boolean rescanOnOpen = false;
     /** 打开单个容器/工作台的超时（毫秒，200-5000）。 */
-    public int openTimeoutMs = 600;
+    public int openTimeoutMs = 1500;
     /** 是否在终端底部显示玩家背包面板（点击可存入附近容器）。 */
     public boolean showInventory = true;
     /** 是否显示合成页签。 */
@@ -50,6 +50,8 @@ public final class OmniConfig {
     public boolean craftAmountByItems = false;
     /** 合成页是否显示"可合成 N 次"。 */
     public boolean showCraftableCount = true;
+    /** 合成页"可做"过滤：开启后配方列表只显示材料足够的配方。 */
+    public boolean craftableOnly = false;
     /** 合成材料变种偏好：key = 可替换材料组的物品 id 列表，value = 优先使用的物品 id 顺序。 */
     public Map<String, List<String>> craftPreferences = new LinkedHashMap<>();
     /** 合成时禁用的材料变种：key 同上，value = 禁用的物品 id 列表。 */
@@ -91,7 +93,7 @@ public final class OmniConfig {
         gridColumns = Math.max(5, Math.min(12, gridColumns));
         gridRows = Math.max(3, Math.min(8, gridRows));
         scanRadius = Math.max(0.0, Math.min(64.0, scanRadius));
-        openTimeoutMs = Math.max(200, Math.min(5000, openTimeoutMs));
+        openTimeoutMs = Math.max(800, Math.min(5000, openTimeoutMs));
         settleTicks = Math.max(0, Math.min(10, settleTicks));
         craftAmount = Math.max(1, Math.min(9999, craftAmount));
         if (craftPreferences == null) craftPreferences = new LinkedHashMap<>();

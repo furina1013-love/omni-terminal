@@ -35,26 +35,52 @@ final class ZoneOverlay {
                 double cx = z.x + 0.5 - cam.x;
                 double cy = z.y + 1.62 - cam.y;
                 double cz = z.z + 0.5 - cam.z;
-                double r = z.reach;
-                double x1 = cx - r, x2 = cx + r, y1 = cy - r, y2 = cy + r, z1 = cz - r, z2 = cz + r;
+                // 实际可交互的容器：方块 AABB 到眼睛 < reach；方块中心最远可到 reach + sqrt(3)/2
+                double r = z.reach + 0.87;
                 int cr = (z.color >> 16) & 0xFF;
                 int cg = (z.color >> 8) & 0xFF;
                 int cb = z.color & 0xFF;
-                // 底面 4 条
-                line(vc, pose, x1, y1, z1, x2, y1, z1, cr, cg, cb);
-                line(vc, pose, x2, y1, z1, x2, y1, z2, cr, cg, cb);
-                line(vc, pose, x2, y1, z2, x1, y1, z2, cr, cg, cb);
-                line(vc, pose, x1, y1, z2, x1, y1, z1, cr, cg, cb);
-                // 顶面 4 条
-                line(vc, pose, x1, y2, z1, x2, y2, z1, cr, cg, cb);
-                line(vc, pose, x2, y2, z1, x2, y2, z2, cr, cg, cb);
-                line(vc, pose, x2, y2, z2, x1, y2, z2, cr, cg, cb);
-                line(vc, pose, x1, y2, z2, x1, y2, z1, cr, cg, cb);
-                // 竖边 4 条
-                line(vc, pose, x1, y1, z1, x1, y2, z1, cr, cg, cb);
-                line(vc, pose, x2, y1, z1, x2, y2, z1, cr, cg, cb);
-                line(vc, pose, x2, y1, z2, x2, y2, z2, cr, cg, cb);
-                line(vc, pose, x1, y1, z2, x1, y2, z2, cr, cg, cb);
+                // 提亮颜色，更显眼
+                cr = cr + (int) ((255 - cr) * 0.35);
+                cg = cg + (int) ((255 - cg) * 0.35);
+                cb = cb + (int) ((255 - cb) * 0.35);
+                int colR = cr, colG = cg, colB = cb;
+                // 水平纬线（多个高度）
+                int[] lats = {-60, -45, -30, -15, 0, 15, 30, 45, 60};
+                int ringSeg = 30;
+                for (int lat : lats) {
+                    double latRad = Math.toRadians(lat);
+                    double rr = r * Math.cos(latRad);
+                    double yy = cy + r * Math.sin(latRad);
+                    double px = cx + rr, pz = cz;
+                    for (int i = 1; i <= ringSeg; i++) {
+                        double a = 2 * Math.PI * i / ringSeg;
+                        double nx = cx + rr * Math.cos(a);
+                        double nz = cz + rr * Math.sin(a);
+                        line(vc, pose, px, yy, pz, nx, yy, nz, colR, colG, colB);
+                        px = nx;
+                        pz = nz;
+                    }
+                }
+                // 竖直经线（4 个方向）
+                int[] azs = {0, 45, 90, 135};
+                int merSeg = 24;
+                for (int azDeg : azs) {
+                    double az = Math.toRadians(azDeg);
+                    double ux = Math.cos(az);
+                    double uz = Math.sin(az);
+                    double prevX = cx, prevY = cy - r, prevZ = cz;
+                    for (int i = 1; i <= merSeg; i++) {
+                        double t = -Math.PI / 2 + Math.PI * i / merSeg;
+                        double nx = cx + r * Math.cos(t) * ux;
+                        double ny = cy + r * Math.sin(t);
+                        double nz = cz + r * Math.cos(t) * uz;
+                        line(vc, pose, prevX, prevY, prevZ, nx, ny, nz, colR, colG, colB);
+                        prevX = nx;
+                        prevY = ny;
+                        prevZ = nz;
+                    }
+                }
             }
             bs.endBatch();
         });
@@ -68,7 +94,7 @@ final class ZoneOverlay {
     }
 
     private static void renderVertex(VertexConsumer vc, PoseStack.Pose pose, double x, double y, double z, int r, int g, int b) {
-        vc.addVertex(pose, (float) x, (float) y, (float) z).setColor(r, g, b, 230).setNormal(pose, 1.0f, 0.0f, 0.0f).setLineWidth(2.0f);
+        vc.addVertex(pose, (float) x, (float) y, (float) z).setColor(r, g, b, 230).setNormal(pose, 1.0f, 0.0f, 0.0f).setLineWidth(4.0f);
     }
 
     private static void renderHud(GuiGraphicsExtractor gg, DeltaTracker delta) {

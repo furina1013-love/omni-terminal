@@ -4,6 +4,7 @@ import com.omniterm.StorageService;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.protocol.game.ClientboundContainerClosePacket;
+import net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket;
 import net.minecraft.network.protocol.game.ClientboundContainerSetContentPacket;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -15,7 +16,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class ClientPacketListenerMixin {
     @Inject(method = "handleContainerContent", at = @At("TAIL"))
     private void omniterm$onContent(ClientboundContainerSetContentPacket packet, CallbackInfo ci) {
+        StorageService.get().onContainerPacket();
         StorageService.get().onContentSynced(packet.containerId());
+    }
+
+    @Inject(method = "handleContainerSetSlot", at = @At("TAIL"))
+    private void omniterm$onSlot(ClientboundContainerSetSlotPacket packet, CallbackInfo ci) {
+        StorageService.get().onContainerPacket();
     }
 
     @Inject(method = "handleContainerClose", at = @At("HEAD"), cancellable = true)

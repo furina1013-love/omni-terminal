@@ -43,6 +43,7 @@ public final class ContainerSession {
     public void start(Minecraft mc) {
         LocalPlayer player = mc.player;
         startedAt = System.currentTimeMillis();
+        StorageService.get().noteOpenAttempt();
         phase = Phase.WAIT_OPEN;
         Vec3 eye = player.getEyePosition();
         Vec3 center = Vec3.atCenterOf(pos);

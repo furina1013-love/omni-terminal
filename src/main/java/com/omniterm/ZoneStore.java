@@ -54,6 +54,8 @@ public final class ZoneStore {
     };
     private static boolean loaded;
     private static int nextColor;
+    private static boolean savePending;
+    private static long lastSaveAt;
 
     private ZoneStore() {}
 
@@ -198,6 +200,20 @@ public final class ZoneStore {
     private static RegistryOps<JsonElement> ops(Minecraft mc) {
         if (mc.level == null) return null;
         return RegistryOps.create(JsonOps.INSTANCE, mc.level.registryAccess());
+    }
+
+    /** 高频操作（扫描/拿取/存入每个容器）只标记需要保存，由 tick 合并写盘，避免反复整文件序列化。 */
+    public static void requestSave(Minecraft mc) {
+        savePending = true;
+    }
+
+    public static void tickSave(Minecraft mc) {
+        if (!savePending) return;
+        long now = System.currentTimeMillis();
+        if (now - lastSaveAt < 1500) return;
+        savePending = false;
+        lastSaveAt = now;
+        save(mc);
     }
 
     public static void save(Minecraft mc) {

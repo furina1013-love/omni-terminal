@@ -28,6 +28,8 @@ import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.item.Item;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.network.protocol.game.ServerboundContainerClosePacket;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.item.enchantment.Enchantment;
@@ -60,7 +62,7 @@ public final class StorageService {
     private record Click(int slot, int button, ContainerInput input) {}
 
     private static int sessionTimeoutMs() { return OmniConfig.get().openTimeoutMs; }
-    private static final int CLICKS_PER_TICK = 16;
+    private static final int CLICKS_PER_TICK = 48;
 
     private Mode mode = Mode.IDLE;
     private String status = "就绪";
@@ -129,6 +131,15 @@ public final class StorageService {
     private Deque<Map.Entry<Item, Integer>> craftPlan;
     private ItemStack craftOutputRef = ItemStack.EMPTY;
     private long craftedBefore;
+    private long lastContainerPacketAt;
+    private long settleStartAt;
+    private long lastOpenAttemptAt;
+    private boolean recipesDirty;
+    private Minecraft dirtyMc;
+    private boolean craftCollectStarted;
+    private final Map<Item, Integer> craftCollectTotals = new LinkedHashMap<>();
+    private final Map<Item, Integer> craftCollectNeed = new LinkedHashMap<>();
+    private final Deque<BlockPos> craftCollectQueue = new ArrayDeque<>();
 
     private StorageService() {}
 
@@ -154,17 +165,40 @@ public final class StorageService {
     }
 
     public List<RecipeGroup> filteredRecipeGroups(String query) {
+        ensureRecipes();
         String[] tokens = tokens(query);
+        boolean onlyCraftable = OmniConfig.get().craftableOnly;
         List<RecipeGroup> out = new ArrayList<>();
         for (RecipeGroup g : recipeGroups) {
             String name = g.result().getHoverName().getString().toLowerCase(Locale.ROOT);
             String id = BuiltInRegistries.ITEM.getKey(g.result().getItem()).toString().toLowerCase(Locale.ROOT);
-            if (matches(tokens, name, id)) out.add(g);
+            if (!matches(tokens, name, id)) continue;
+            if (onlyCraftable) {
+                boolean any = false;
+                for (RecipeEntry v : g.variants()) {
+                    if (v.craftable()) { any = true; break; }
+                }
+                if (!any) continue;
+            }
+            out.add(g);
         }
         return out;
     }
 
+    private void ensureRecipes() {
+        if (recipesDirty) {
+            recipesDirty = false;
+            if (dirtyMc != null) rebuildRecipes(dirtyMc);
+        }
+    }
+
+    private void markRecipesDirty(Minecraft mc) {
+        recipesDirty = true;
+        dirtyMc = mc;
+    }
+
     public List<RecipeEntry> filteredRecipes(String query) {
+        ensureRecipes();
         String[] tokens = tokens(query);
         List<RecipeEntry> out = new ArrayList<>();
         for (RecipeEntry r : recipes) {
@@ -214,6 +248,7 @@ public final class StorageService {
         }
         lastDimension = dim;
         updateActiveZone(mc);
+        ZoneStore.tickSave(mc);
         if (mode == Mode.IDLE) {
             if (!pendingRequests.isEmpty()) {
                 pendingRequests.poll().run();
@@ -242,6 +277,10 @@ public final class StorageService {
         depositJobActive = false;
         settling = false;
         craftPlan = null;
+        craftCollectStarted = false;
+        craftCollectQueue.clear();
+        craftCollectNeed.clear();
+        craftCollectTotals.clear();
         pendingPickupRef = ItemStack.EMPTY;
         pendingRequests.clear();
         activeZone = null;
@@ -263,6 +302,10 @@ public final class StorageService {
         depositJobActive = false;
         settling = false;
         craftPlan = null;
+        craftCollectStarted = false;
+        craftCollectQueue.clear();
+        craftCollectNeed.clear();
+        craftCollectTotals.clear();
         pendingPickupRef = ItemStack.EMPTY;
         pendingRequests.clear();
         afterScanAction = null;
@@ -280,7 +323,7 @@ public final class StorageService {
         detectCraftingTable(mc);
         if (!OmniConfig.get().rescanOnOpen && !snapshots.isEmpty()) {
             rebuildItems();
-            rebuildRecipes(mc);
+            markRecipesDirty(mc);
             status = "缓存 " + snapshots.size() + " 个容器（点重新扫描刷新）";
             return;
         }
@@ -300,6 +343,7 @@ public final class StorageService {
         items.clear();
         recipes = new ArrayList<>();
         recipeGroups = new ArrayList<>();
+        recipesDirty = false;
         List<BlockPos> candidates = findContainers(mc);
         pendingScan = new ArrayDeque<>();
         boolean share = shareChestTracker();
@@ -415,7 +459,7 @@ public final class StorageService {
                 session = null;
                 scanProgress++;
                 status = "扫描中 " + scanProgress + "/" + scanTotal;
-                rebuildItems();
+                if ((scanProgress & 3) == 0) rebuildItems();
                 continue;
             }
             if (s.phase() == ContainerSession.Phase.FAILED || s.phase() == ContainerSession.Phase.CLOSED) {
@@ -434,7 +478,7 @@ public final class StorageService {
         status = "在线 " + snapshots.size() + " 个容器";
         rebuildItems();
         syncZone(mc);
-        rebuildRecipes(mc);
+        markRecipesDirty(mc);
         Runnable after = afterScanAction;
         afterScanAction = null;
         if (after != null) after.run();
@@ -450,14 +494,17 @@ public final class StorageService {
         // 按 物品+组件(NBT) 聚合：不同附魔/自定义名称/潜影盒内容不会合并在一起
         List<ItemStack> icons = new ArrayList<>();
         List<long[]> totals = new ArrayList<>();
+        Map<Integer, List<Integer>> buckets = new HashMap<>();
         for (Snapshot s : snapshots.values()) {
             Set<Integer> seen = new HashSet<>();
             for (ItemStack st : s.slots()) {
                 if (st.isEmpty()) continue;
+                int hash = ItemStack.hashItemAndComponents(st);
+                List<Integer> bucket = buckets.computeIfAbsent(hash, k -> new ArrayList<>());
                 int idx = -1;
-                for (int i = 0; i < icons.size(); i++) {
-                    if (ItemStack.isSameItemSameComponents(icons.get(i), st)) {
-                        idx = i;
+                for (int cand : bucket) {
+                    if (ItemStack.isSameItemSameComponents(icons.get(cand), st)) {
+                        idx = cand;
                         break;
                     }
                 }
@@ -465,6 +512,7 @@ public final class StorageService {
                     icons.add(st.copyWithCount(1));
                     totals.add(new long[2]);
                     idx = icons.size() - 1;
+                    bucket.add(idx);
                 }
                 totals.get(idx)[0] += st.getCount();
                 if (seen.add(idx)) totals.get(idx)[1]++;
@@ -535,7 +583,7 @@ public final class StorageService {
                 status = takeFull ? "背包已满或无法拿取" : "没有可拿取的物品";
             }
             rebuildItems();
-            rebuildRecipes(mc);
+            markRecipesDirty(mc);
         }
     }
 
@@ -561,7 +609,7 @@ public final class StorageService {
             ContainerSession s = session;
             if (s.phase() == ContainerSession.Phase.SYNCED) {
                 if (settling) {
-                    if (--settleTicks <= 0) {
+                    if (lastContainerPacketAt > settleStartAt || --settleTicks <= 0) {
                         finishTakeContainer(mc, s);
                         continue;
                     }
@@ -582,6 +630,7 @@ public final class StorageService {
                 if (clicks.isEmpty()) {
                     settling = true;
                     settleTicks = OmniConfig.get().settleTicks;
+                    settleStartAt = System.currentTimeMillis();
                 }
                 return false;
             }
@@ -883,6 +932,10 @@ public final class StorageService {
         craftIterations = 0;
         craftSettle = 0;
         takeJobActive = false;
+        craftCollectStarted = false;
+        craftCollectQueue.clear();
+        craftCollectNeed.clear();
+        craftCollectTotals.clear();
         mode = Mode.CRAFTING;
         status = "合成中 " + crafts + " 次...";
     }
@@ -902,18 +955,138 @@ public final class StorageService {
             craftStep = 1;
             return;
         }
-        if (!takeJobActive) {
-            Map.Entry<Item, Integer> e = craftPlan.peek();
-            int shortfall = e.getValue() - (int) countInPlayer(mc, e.getKey());
-            if (shortfall <= 0) {
-                craftPlan.poll();
+        if (!craftCollectStarted) {
+            craftCollectStarted = true;
+            craftCollectTotals.clear();
+            craftCollectNeed.clear();
+            craftCollectQueue.clear();
+            for (Map.Entry<Item, Integer> e : craftPlan) {
+                craftCollectTotals.put(e.getKey(), e.getValue());
+            }
+            recomputeCraftNeed(mc);
+            if (!craftCollectNeed.isEmpty()) {
+                for (Snapshot s : snapshots.values()) {
+                    for (ItemStack st : s.slots()) {
+                        if (!st.isEmpty() && craftCollectNeed.containsKey(st.getItem())) {
+                            craftCollectQueue.add(s.pos());
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (craftCollectNeed.isEmpty()) {
+            craftStep = 1;
+            return;
+        }
+        while (true) {
+            if (session == null) {
+                BlockPos next = craftCollectQueue.poll();
+                if (next == null) {
+                    craftStep = 1; // 容器里能拿的都拿了，交给工作台按现有材料尽量做
+                    return;
+                }
+                if (mc.player.isShiftKeyDown()) {
+                    craftCollectQueue.addFirst(next);
+                    return;
+                }
+                session = new ContainerSession(next, sessionTimeoutMs());
+                session.start(mc);
+                clicks.clear();
+                settling = false;
+                settleTicks = 0;
                 return;
             }
-            beginTake(mc, new ItemStack(e.getKey()), shortfall, false);
+            ContainerSession s = session;
+            if (s.phase() == ContainerSession.Phase.SYNCED) {
+                if (settling) {
+                    if (lastContainerPacketAt > settleStartAt || --settleTicks <= 0) {
+                        finishCraftCollectContainer(mc, s);
+                        continue;
+                    }
+                    return;
+                }
+                if (clicks.isEmpty()) {
+                    planCraftCollectClicks(s);
+                    if (clicks.isEmpty()) {
+                        finishCraftCollectContainer(mc, s);
+                        continue;
+                    }
+                }
+                int budget = CLICKS_PER_TICK;
+                while (budget-- > 0 && !clicks.isEmpty()) {
+                    Click c = clicks.poll();
+                    mc.gameMode.handleContainerInput(s.menu().containerId, c.slot(), c.button(), c.input(), mc.player);
+                }
+                if (clicks.isEmpty()) {
+                    settling = true;
+                    settleTicks = OmniConfig.get().settleTicks;
+                    settleStartAt = System.currentTimeMillis();
+                }
+                return;
+            }
+            if (s.phase() == ContainerSession.Phase.FAILED || s.phase() == ContainerSession.Phase.CLOSED) {
+                s.abort(mc);
+                session = null;
+                settling = false;
+                continue;
+            }
+            return;
         }
-        if (takeStep(mc)) {
-            takeJobActive = false;
-            craftPlan.poll();
+    }
+
+    /** 同一个容器一趟把这次合成需要的所有材料都取出来，避免每个材料各开一次同一个箱子。 */
+    private void planCraftCollectClicks(ContainerSession s) {
+        AbstractContainerMenu menu = s.menu();
+        if (menu == null) return;
+        int containerSlots = ContainerSession.containerSlots(menu);
+        Map<Item, Integer> needNow = new LinkedHashMap<>(craftCollectNeed);
+        for (int i = 0; i < containerSlots; i++) {
+            ItemStack st = menu.slots.get(i).getItem();
+            if (st.isEmpty()) continue;
+            Integer need = needNow.get(st.getItem());
+            if (need == null || need <= 0) continue;
+            int count = st.getCount();
+            if (need >= count) {
+                clicks.add(new Click(i, 0, ContainerInput.QUICK_MOVE));
+                needNow.put(st.getItem(), need - count);
+            } else {
+                int k = Math.min(need, count - 1);
+                int target = findPlayerSlot(menu, containerSlots, st);
+                if (target < 0) continue;
+                clicks.add(new Click(i, 0, ContainerInput.PICKUP));
+                for (int n = 0; n < k; n++) clicks.add(new Click(target, 1, ContainerInput.PICKUP));
+                clicks.add(new Click(i, 0, ContainerInput.PICKUP));
+                needNow.put(st.getItem(), need - k);
+            }
+        }
+    }
+
+    private void finishCraftCollectContainer(Minecraft mc, ContainerSession s) {
+        AbstractContainerMenu menu = s.menu();
+        if (menu != null) {
+            Snapshot snap = snapshotFromMenu(mc, s, menu);
+            if (snap != null) {
+                snapshots.put(s.pos(), snap);
+                if (shareChestTracker()) ChestTrackerBridge.writeMemory(mc, s.pos(), snap.slots());
+            }
+        }
+        s.close(mc);
+        session = null;
+        settling = false;
+        settleTicks = 0;
+        clicks.clear();
+        syncZone(mc);
+        recomputeCraftNeed(mc);
+        rebuildItems();
+    }
+
+    private void recomputeCraftNeed(Minecraft mc) {
+        craftCollectNeed.clear();
+        for (Map.Entry<Item, Integer> e : craftCollectTotals.entrySet()) {
+            long have = countInPlayer(mc, e.getKey());
+            int need = e.getValue() - (int) Math.min(Integer.MAX_VALUE, have);
+            if (need > 0) craftCollectNeed.put(e.getKey(), need);
         }
     }
 
@@ -1018,18 +1191,26 @@ public final class StorageService {
             session = null;
         }
         craftPlan = null;
+        craftCollectStarted = false;
+        craftCollectQueue.clear();
+        craftCollectNeed.clear();
+        craftCollectTotals.clear();
         takeJobActive = false;
         mode = Mode.IDLE;
         rebuildItems();
         long crafted = craftOutputRef.isEmpty() ? 0 : countInPlayerComponents(mc, craftOutputRef) - craftedBefore;
         if (message == null && crafted > 0 && OmniConfig.get().craftOutputToContainer) {
             beginDeposit(mc, -1, craftOutputRef.copy(), crafted, true);
-            mode = Mode.DEPOSITING;
-            status = "合成完成，存入容器中...";
+            if (depositQueue.isEmpty()) {
+                status = "合成完成（" + craftTaken + " 次），但没有可存入的容器空间";
+            } else {
+                mode = Mode.DEPOSITING;
+                status = "合成完成，存入容器中...";
+            }
         } else {
             status = message != null ? message : "合成完成（" + craftTaken + " 次）";
         }
-        rebuildRecipes(mc);
+        markRecipesDirty(mc);
     }
 
     /** 附近容器的剩余空间：{空格子数, 还能放入的物品总数}。 */
@@ -1117,7 +1298,7 @@ public final class StorageService {
             mode = Mode.IDLE;
             status = depositMoved > 0 ? "已存入 " + depositMoved + " 个" : "没有空间或无法存入";
             rebuildItems();
-            rebuildRecipes(mc);
+            markRecipesDirty(mc);
         }
     }
 
@@ -1143,7 +1324,7 @@ public final class StorageService {
             ContainerSession s = session;
             if (s.phase() == ContainerSession.Phase.SYNCED) {
                 if (settling) {
-                    if (--settleTicks <= 0) {
+                    if (lastContainerPacketAt > settleStartAt || --settleTicks <= 0) {
                         finishDepositContainer(mc, s);
                         continue;
                     }
@@ -1164,6 +1345,7 @@ public final class StorageService {
                 if (clicks.isEmpty()) {
                     settling = true;
                     settleTicks = OmniConfig.get().settleTicks;
+                    settleStartAt = System.currentTimeMillis();
                 }
                 return false;
             }
@@ -1310,7 +1492,7 @@ public final class StorageService {
         rebuildItems();
         if (z != null) {
             detectCraftingTable(mc);
-            rebuildRecipes(mc);
+            markRecipesDirty(mc);
             if (mode == Mode.IDLE) {
                 status = "分区: " + z.name + (z.queue.isEmpty() ? "" : " · 队列 " + z.queue.size());
             }
@@ -1324,7 +1506,7 @@ public final class StorageService {
         activeZone.snapshots.clear();
         activeZone.snapshots.putAll(snapshots);
         activeZone.lastScan = System.currentTimeMillis();
-        ZoneStore.save(mc);
+        ZoneStore.requestSave(mc);
     }
 
     /** 把"从别的分区取物"加入队列：等玩家到达那个分区的入口后自动扫描并取出。 */
@@ -1530,7 +1712,32 @@ public final class StorageService {
     // ------------------------------------------------------------------ mixin 回调
 
     public boolean claimMenu(Minecraft mc, MenuType<?> type, int containerId) {
-        return session != null && session.claim(mc, type, containerId);
+        if (session != null && session.claim(mc, type, containerId)) {
+            lastOpenAttemptAt = 0;
+            return true;
+        }
+        // 迟到的打开界面（例如超时后才到达的 OpenScreen）：直接吞掉并立即关闭，
+        // 避免把终端界面顶成原版容器界面。
+        long now = System.currentTimeMillis();
+        if (mc.player != null && now - lastOpenAttemptAt < 5000
+                && ((mc.screen != null && !(mc.screen instanceof AbstractContainerScreen)) || mode != Mode.IDLE)) {
+            AbstractContainerMenu late = type.create(containerId, mc.player.getInventory());
+            if (late != null) {
+                mc.player.containerMenu = late;
+                mc.player.connection.send(new ServerboundContainerClosePacket(containerId));
+                markClosed(containerId);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public void noteOpenAttempt() {
+        lastOpenAttemptAt = System.currentTimeMillis();
+    }
+
+    public void onContainerPacket() {
+        lastContainerPacketAt = System.currentTimeMillis();
     }
 
     public void onContentSynced(int containerId) {

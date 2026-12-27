@@ -86,6 +86,8 @@ public final class TerminalScreen extends Screen {
     private int craftModeX;
     private int showCraftableX;
     private int showCraftableY;
+    private int craftOnlyX;
+    private int craftOnlyY;
 
     public TerminalScreen() {
         super(Component.literal("Omni Terminal"));
@@ -130,6 +132,8 @@ public final class TerminalScreen extends Screen {
         craftModeX = infoX + 114;
         showCraftableX = infoX;
         showCraftableY = gridY + 152;
+        craftOnlyX = infoX + 92;
+        craftOnlyY = tabY;
         zoneBtnX = infoX;
         zoneBtnY = top + 6;
         manageBtnX = infoX + 76;
@@ -178,6 +182,10 @@ public final class TerminalScreen extends Screen {
         boolean global = globalView || az == null;
         drawTab(gg, tabItemsX, tabY, "物品", !craftTab);
         if (cfg.showCraftingTab) drawTab(gg, tabCraftX, tabY, "合成", craftTab && !global);
+        if (cfg.showCraftingTab && craftTab && !global) {
+            drawButton(gg, craftOnlyX, craftOnlyY, 56, 14, cfg.craftableOnly ? "可做:开" : "可做:关",
+                    inRect(mouseX, mouseY, craftOnlyX, craftOnlyY, 56, 14), true);
+        }
         drawButton(gg, zoneBtnX, zoneBtnY, 72, 14, az == null ? "全局视图" : (global ? "视图:全局" : "视图:当前区"),
                 inRect(mouseX, mouseY, zoneBtnX, zoneBtnY, 72, 14), az != null);
         drawButton(gg, manageBtnX, manageBtnY, 72, 14, "分区管理",
@@ -405,11 +413,9 @@ public final class TerminalScreen extends Screen {
             line++;
         }
         OmniConfig cc = OmniConfig.get();
-        drawButton(gg, showCraftableX, showCraftableY, 52, 13, cc.showCraftableCount ? "可做:开" : "可做:关",
-                inRect(mouseX, mouseY, showCraftableX, showCraftableY, 52, 13), true);
         if (cc.showCraftableCount) {
             int maxCraft = service.maxCraftable(minecraft, variant);
-            gg.text(font, Component.literal(trim("可合成 " + maxCraft + " 次", 94)), infoX + 56, showCraftableY + 2,
+            gg.text(font, Component.literal(trim("可合成 " + maxCraft + " 次", INFO_W)), infoX, showCraftableY + 2,
                     maxCraft > 0 ? 0xFF7FD17F : 0xFFD17F7F);
         }
         gg.text(font, Component.literal("数量"), infoX, craftQtyY + 3, 0xFFB0B8C4);
@@ -523,6 +529,13 @@ public final class TerminalScreen extends Screen {
             scroll = 0;
             return true;
         }
+        if (cfg.showCraftingTab && craftTab && !(globalView || service.activeZone() == null)
+                && inRect(mx, my, craftOnlyX, craftOnlyY, 56, 14)) {
+            OmniConfig c0 = OmniConfig.get();
+            c0.craftableOnly = !c0.craftableOnly;
+            OmniConfig.save();
+            return true;
+        }
         if (inRect(mx, my, zoneBtnX, zoneBtnY, 72, 14)) {
             if (service.activeZone() != null) globalView = !globalView;
             return true;
@@ -560,12 +573,6 @@ public final class TerminalScreen extends Screen {
         }
         if (craftTab && cfg.showCraftingTab) {
             StorageService.RecipeEntry variant = selectedVariant();
-            if (inRect(mx, my, showCraftableX, showCraftableY, 52, 13)) {
-                OmniConfig c0 = OmniConfig.get();
-                c0.showCraftableCount = !c0.showCraftableCount;
-                OmniConfig.save();
-                return true;
-            }
             if (inRect(mx, my, craftQtyMinusX, craftQtyY, 14, 14)) {
                 OmniConfig c0 = OmniConfig.get();
                 c0.craftAmount = Math.max(1, c0.craftAmount - (shift ? 10 : 1));
