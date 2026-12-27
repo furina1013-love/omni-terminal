@@ -234,16 +234,25 @@ public final class TerminalScreen extends Screen {
                 String c = countText(e.total());
                 drawCount(gg, c, x, y);
                 if (hover) {
-                    gg.setTooltipForNextFrame(Component.literal(e.name().getString() + " × " + e.total()
-                            + "\n" + e.zones()
-                            + "\n点击加入取物队列（到达该分区入口自动取出）"), mouseX, mouseY);
+                    try {
+                        java.util.List<Component> lines = new java.util.ArrayList<>(
+                                e.icon().getTooltipLines(net.minecraft.world.item.Item.TooltipContext.of(minecraft.level),
+                                        minecraft.player, net.minecraft.world.item.TooltipFlag.NORMAL));
+                        lines.add(Component.literal("数量: " + e.total()));
+                        lines.add(Component.literal(e.zones()));
+                        lines.add(Component.literal("点击加入取物队列（到达该分区入口自动取出）"));
+                        gg.setTooltipForNextFrame(font, lines, java.util.Optional.empty(), mouseX, mouseY);
+                    } catch (Exception ex) {
+                        gg.setTooltipForNextFrame(Component.literal(e.name().getString() + "\n数量: " + e.total()
+                                + "\n" + e.zones()), mouseX, mouseY);
+                    }
                 }
             } else {
                 StorageService.ItemEntry e = itemList.get(idx);
                 gg.item(e.icon(), x + 1, y + 1);
                 String c = countText(e.total());
                 drawCount(gg, c, x, y);
-                if (hover) gg.setTooltipForNextFrame(font, e.icon(), mouseX, mouseY);
+                if (hover) tooltipWithCount(gg, e.icon(), e.total(), mouseX, mouseY);
             }
         }
 
@@ -273,7 +282,7 @@ public final class TerminalScreen extends Screen {
             gg.text(font, Component.literal("悬停 R/U 看 JEI"), infoX, gridY + 136, 0xFFB0B8C4);
             long[] space = service.containerFreeSpace();
             gg.text(font, Component.literal("容器剩余: " + space[0] + " 格"), infoX, gridY + 154, 0xFF9CDCFE);
-            gg.text(font, Component.literal("可再存: " + countText(space[1]) + " 个"), infoX, gridY + 166, 0xFF9CDCFE);
+            gg.text(font, Component.literal(trim("可再存: " + space[1] + " 个", INFO_W)), infoX, gridY + 166, 0xFF9CDCFE);
         }
 
         if (global) {
@@ -513,9 +522,35 @@ public final class TerminalScreen extends Screen {
     }
 
     private static String countText(long n) {
-        if (n >= 1_000_000L) return (n / 100_000L) / 10.0 + "M";
-        if (n >= 10_000L) return (n / 1000L) + "K";
-        return Long.toString(n);
+        if (n < 1000L) return Long.toString(n);
+        if (n < 1_000_000L) return shortNumber(n / 1000.0, "K", n < 10_000L ? 1 : 0);
+        if (n < 1_000_000_000L) return shortNumber(n / 1_000_000.0, "M", n < 10_000_000L ? 1 : 0);
+        return shortNumber(n / 1_000_000_000.0, "G", 1);
+    }
+
+    private static String shortNumber(double v, String suffix, int decimals) {
+        if (decimals > 0) {
+            String x = String.format(java.util.Locale.ROOT, "%.1f", v);
+            if (x.endsWith(".0")) x = x.substring(0, x.length() - 2);
+            return x + suffix;
+        }
+        return ((long) v) + suffix;
+    }
+
+    /** 物品悬浮提示：保留原版物品提示行，最后追加一行精确数量。 */
+    private void tooltipWithCount(GuiGraphicsExtractor gg, ItemStack icon, long exact, int mouseX, int mouseY) {
+        try {
+            if (minecraft != null && minecraft.level != null) {
+                java.util.List<Component> lines = new java.util.ArrayList<>(
+                        icon.getTooltipLines(net.minecraft.world.item.Item.TooltipContext.of(minecraft.level),
+                                minecraft.player, net.minecraft.world.item.TooltipFlag.NORMAL));
+                lines.add(Component.literal("数量: " + exact));
+                gg.setTooltipForNextFrame(font, lines, java.util.Optional.empty(), mouseX, mouseY);
+                return;
+            }
+        } catch (Exception ignored) {
+        }
+        gg.setTooltipForNextFrame(Component.literal(icon.getHoverName().getString() + "\n数量: " + exact), mouseX, mouseY);
     }
 
     private int inventoryIndexAt(double mx, double my) {
