@@ -8,20 +8,23 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * 分区管理界面：列出当前世界的分区（名称、颜色、坐标、圈选容器数、缓存物品种类、与玩家距离），
- * 可智能创建分区（自动圈选锚点交互距离内留出安全边距的容器）、重圈、删除、切换范围显示与安全边距。
+ * 分区管理界面：列出当前世界的分区，可自动分区（识别 16 格内的容器墙并自动挑选站立点成区）、
+ * 在当前位置创建分区、重圈、删除、切换范围显示、自定范围与安全边距。
  */
 public final class ZoneScreen extends Screen {
     private static final int ROW_H = 20;
     private static final int MAX_ROWS = 8;
     private static final int PANEL_W = 330;
     private static final double[] MARGINS = {0.0, 0.3, 0.5, 0.8, 1.0, 1.5};
+    private static final double[] RANGES = {0.0, 2.0, 3.0, 4.0, 4.5, 5.0, 5.5};
 
     private final Screen parent;
     private int left;
     private int top;
     private int panelH;
     private int scroll;
+    private String message = "";
+    private long messageAt;
 
     public ZoneScreen(Screen parent) {
         super(Component.literal("Zones"));
@@ -30,7 +33,7 @@ public final class ZoneScreen extends Screen {
 
     @Override
     protected void init() {
-        panelH = 34 + MAX_ROWS * ROW_H + 34;
+        panelH = 34 + MAX_ROWS * ROW_H + 56;
         left = (width - PANEL_W) / 2;
         top = (height - panelH) / 2;
     }
@@ -43,7 +46,7 @@ public final class ZoneScreen extends Screen {
         if (s == null) return "";
         if (font.width(s) <= maxWidth) return s;
         String out = s;
-        while (out.length() > 1 && font.width(out + "…") > maxWidth) out = out.substring(0, out.length() - 1);
+        while (out.length() > 24 && font.width(out + "…") > maxWidth) out = out.substring(0, out.length() - 1);
         return out + "…";
     }
 
@@ -53,26 +56,35 @@ public final class ZoneScreen extends Screen {
         gg.centeredText(font, Component.literal(label), x + w / 2, y + (h - 8) / 2, 0xFFFFFFFF);
     }
 
+    private void say(String msg) {
+        message = msg;
+        messageAt = System.currentTimeMillis();
+    }
+
     @Override
     public void extractRenderState(GuiGraphicsExtractor gg, int mouseX, int mouseY, float delta) {
         gg.fill(left, top, left + PANEL_W, top + panelH, 0xF012161C);
         gg.outline(left, top, PANEL_W, panelH, 0xFF3E7CB8);
-        gg.text(font, Component.literal("分区管理（锚点 2.5 格内激活 · 智能圈选留边距）"),
-                left + 12, top + 10, 0xFF8FD3FF);
+        if (message != null && !message.isEmpty() && System.currentTimeMillis() - messageAt < 4000) {
+            gg.text(font, Component.literal(trim(message, PANEL_W - 24)), left + 12, top + 10, 0xFFFFD36E);
+        } else {
+            gg.text(font, Component.literal("分区管理（锚点 2.5 格内激活 · 自动分区识别 16 格内容器墙）"),
+                    left + 12, top + 10, 0xFF8FD3FF);
+        }
         List<ZoneStore.Zone> zones = ZoneStore.zonesFor(minecraft);
         int maxScroll = Math.max(0, zones.size() - MAX_ROWS);
         if (scroll > maxScroll) scroll = maxScroll;
         if (zones.isEmpty()) {
-            gg.text(font, Component.literal("当前世界还没有分区"), left + 12, top + 40, 0xFFB0B8C4);
-            gg.text(font, Component.literal("站在想作为入口的位置（例如房间中心）"), left + 12, top + 54, 0xFFB0B8C4);
-            gg.text(font, Component.literal("再点下方「智能创建分区」自动圈选周围容器"), left + 12, top + 68, 0xFFB0B8C4);
+            gg.text(font, Component.literal("当前世界还没有分区"), left + 12, top + 36, 0xFFB0B8C4);
+            gg.text(font, Component.literal("站在容器墙附近点「自动分区」，会识别容器墙并自动选好站立点"), left + 12, top + 50, 0xFFB0B8C4);
+            gg.text(font, Component.literal("或在想使用终端的位置点「在此创建」"), left + 12, top + 64, 0xFFB0B8C4);
         }
         for (int i = 0; i < Math.min(MAX_ROWS, zones.size()); i++) {
             ZoneStore.Zone z = zones.get(scroll + i);
-            int y = top + 30 + i * ROW_H;
+            int y = top + 26 + i * ROW_H;
             gg.fill(left + 10, y + 2, left + 22, y + 14, 0xFF000000 | z.color);
             gg.outline(left + 10, y + 2, 12, 12, 0xFFE0E0E0);
-            gg.text(font, Component.literal(trim(z.name, 86)), left + 28, y + 4, 0xFFFFFFFF);
+            gg.text(font, Component.literal(trim(z.name, 84)), left + 28, y + 4, 0xFFFFFFFF);
             int containers = z.containers.size();
             int kinds = 0;
             for (StorageService.Snapshot s : z.snapshots.values()) {
@@ -80,8 +92,10 @@ public final class ZoneScreen extends Screen {
                     if (!st.isEmpty()) kinds++;
                 }
             }
-            String info = "(" + z.x + "," + z.y + "," + z.z + ") 容器 " + containers + " · 物品 " + kinds + " 组";
-            gg.text(font, Component.literal(trim(info, 140)), left + 28, y + 12, 0xFF9CB0C4);
+            String info = "容器 " + containers + " · 物品 " + kinds + " · 范围 "
+                    + String.format("%.1f", ZoneStore.effectiveReach(z))
+                    + " · (" + z.x + "," + z.y + "," + z.z + ")";
+            gg.text(font, Component.literal(trim(info, 138)), left + 28, y + 12, 0xFF9CB0C4);
             double dist = minecraft.player == null ? 0
                     : minecraft.player.position().distanceTo(new Vec3(z.x + 0.5, z.y, z.z + 0.5));
             gg.text(font, Component.literal((int) dist + "格"), left + 196, y + 4, 0xFFE6C07B);
@@ -94,13 +108,19 @@ public final class ZoneScreen extends Screen {
             gg.outline(left + 274, y + 2, 42, 14, 0xFF8A4A4A);
             gg.centeredText(font, Component.literal("删除"), left + 295, y + 5, 0xFFFFFFFF);
         }
-        int by = top + panelH - 24;
-        drawButton(gg, left + 10, by, 104, 14, "智能创建分区", inRect(mouseX, mouseY, left + 10, by, 104, 14));
-        drawButton(gg, left + 120, by, 78, 14, OmniConfig.get().showZoneRange ? "范围:开" : "范围:关",
-                inRect(mouseX, mouseY, left + 120, by, 78, 14));
-        drawButton(gg, left + 204, by, 70, 14, String.format("边距:%.1f", OmniConfig.get().zoneSafeMargin),
-                inRect(mouseX, mouseY, left + 204, by, 70, 14));
-        drawButton(gg, left + 280, by, 40, 14, "完成", inRect(mouseX, mouseY, left + 280, by, 40, 14));
+        int by1 = top + panelH - 40;
+        int by2 = top + panelH - 22;
+        drawButton(gg, left + 10, by1, 86, 14, "自动分区", inRect(mouseX, mouseY, left + 10, by1, 86, 14));
+        drawButton(gg, left + 102, by1, 86, 14, "在此创建", inRect(mouseX, mouseY, left + 102, by1, 86, 14));
+        drawButton(gg, left + 194, by1, 66, 14, OmniConfig.get().showZoneRange ? "范围:开" : "范围:关",
+                inRect(mouseX, mouseY, left + 194, by1, 66, 14));
+        drawButton(gg, left + 266, by1, 44, 14, "完成", inRect(mouseX, mouseY, left + 266, by1, 44, 14));
+        String rangeLabel = OmniConfig.get().zoneCustomReach <= 0 ? "自定范围:自动"
+                : String.format("自定范围:%.1f", OmniConfig.get().zoneCustomReach);
+        drawButton(gg, left + 10, by2, 104, 14, rangeLabel, inRect(mouseX, mouseY, left + 10, by2, 104, 14));
+        drawButton(gg, left + 120, by2, 84, 14, String.format("边距:%.1f", OmniConfig.get().zoneSafeMargin),
+                inRect(mouseX, mouseY, left + 120, by2, 84, 14));
+        gg.text(font, Component.literal(trim("0=自动；自定范围小于交互上限时生效", 120)), left + 212, by2 + 3, 0xFF6A7480);
         super.extractRenderState(gg, mouseX, mouseY, delta);
     }
 
@@ -108,21 +128,57 @@ public final class ZoneScreen extends Screen {
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
         double mx = event.x();
         double my = event.y();
-        int by = top + panelH - 24;
-        if (inRect(mx, my, left + 10, by, 104, 14)) {
+        int by1 = top + panelH - 40;
+        int by2 = top + panelH - 22;
+        if (inRect(mx, my, left + 10, by1, 86, 14)) {
+            int created = ZoneStore.autoCreateZones(minecraft);
+            StorageService.get().updateActiveZone(minecraft);
+            int total = 0;
+            for (ZoneStore.Zone z : ZoneStore.zonesFor(minecraft)) total += z.containers.size();
+            say(created > 0 ? "自动分区：新建 " + created + " 个分区（共圈选 " + total + " 个容器）"
+                    : "16 格内没有发现未分区的容器");
+            return true;
+        }
+        if (inRect(mx, my, left + 102, by1, 86, 14)) {
             ZoneStore.Zone z = ZoneStore.create(minecraft, "分区 " + (ZoneStore.zonesFor(minecraft).size() + 1));
             if (z != null) {
                 StorageService.get().updateActiveZone(minecraft);
+                say("已在当前位置创建「" + z.name + "」（圈选 " + z.containers.size() + " 个容器）");
             }
             return true;
         }
-        if (inRect(mx, my, left + 120, by, 78, 14)) {
+        if (inRect(mx, my, left + 194, by1, 66, 14)) {
             OmniConfig c = OmniConfig.get();
             c.showZoneRange = !c.showZoneRange;
             OmniConfig.save();
             return true;
         }
-        if (inRect(mx, my, left + 204, by, 70, 14)) {
+        if (inRect(mx, my, left + 266, by1, 44, 14)) {
+            onClose();
+            return true;
+        }
+        if (inRect(mx, my, left + 10, by2, 104, 14)) {
+            OmniConfig c = OmniConfig.get();
+            double cur = c.zoneCustomReach;
+            double next = RANGES[0];
+            for (int i = 0; i < RANGES.length; i++) {
+                if (RANGES[i] > cur + 1e-6) {
+                    next = RANGES[i];
+                    break;
+                }
+            }
+            c.zoneCustomReach = next;
+            OmniConfig.save();
+            for (ZoneStore.Zone z : ZoneStore.zonesFor(minecraft)) {
+                ZoneStore.reselectContainers(minecraft, z);
+            }
+            if (StorageService.get().activeZone() != null) {
+                StorageService.get().forceRescan(minecraft);
+            }
+            say(next <= 0 ? "自定范围已设为自动（=交互上限）" : String.format("自定范围已设为 %.1f 格并重新圈选", next));
+            return true;
+        }
+        if (inRect(mx, my, left + 120, by2, 84, 14)) {
             OmniConfig c = OmniConfig.get();
             double cur = c.zoneSafeMargin;
             double next = MARGINS[0];
@@ -134,26 +190,25 @@ public final class ZoneScreen extends Screen {
             }
             c.zoneSafeMargin = next;
             OmniConfig.save();
-            return true;
-        }
-        if (inRect(mx, my, left + 280, by, 40, 14)) {
-            onClose();
+            say(String.format("安全边距已设为 %.1f 格；可点每行「重圈」或重新创建来应用", next));
             return true;
         }
         List<ZoneStore.Zone> zones = ZoneStore.zonesFor(minecraft);
         for (int i = 0; i < Math.min(MAX_ROWS, zones.size()); i++) {
             ZoneStore.Zone z = zones.get(scroll + i);
-            int y = top + 30 + i * ROW_H;
+            int y = top + 26 + i * ROW_H;
             if (my >= y + 2 && my < y + 16 && mx >= left + 232 && mx < left + 268) {
                 ZoneStore.reselectContainers(minecraft, z);
                 if (StorageService.get().activeZone() == z) {
                     StorageService.get().forceRescan(minecraft);
                 }
+                say("「" + z.name + "」重圈：现在 " + z.containers.size() + " 个容器");
                 return true;
             }
             if (my >= y + 2 && my < y + 16 && mx >= left + 274 && mx < left + 316) {
                 ZoneStore.delete(minecraft, z);
                 StorageService.get().updateActiveZone(minecraft);
+                say("已删除「" + z.name + "」");
                 return true;
             }
         }

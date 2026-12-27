@@ -220,7 +220,7 @@ public final class TerminalScreen extends Screen {
                 StorageService.RecipeGroup g = groupList.get(idx);
                 gg.item(g.result(), x + 1, y + 1);
                 String c = countText(g.result().getCount());
-                gg.text(font, c, x + CELL - 1 - font.width(c), y + CELL - 9, 0xFFFFFFFF, true);
+                drawCount(gg, c, x, y);
                 if (!g.variants().isEmpty() && !g.variants().get(0).craftable()) {
                     boolean any = false;
                     for (StorageService.RecipeEntry v : g.variants()) if (v.craftable()) { any = true; break; }
@@ -232,7 +232,7 @@ public final class TerminalScreen extends Screen {
                 StorageService.GlobalItem e = globalList.get(idx);
                 gg.item(e.icon(), x + 1, y + 1);
                 String c = countText(e.total());
-                gg.text(font, c, x + CELL - 1 - font.width(c), y + CELL - 9, 0xFFFFFFFF, true);
+                drawCount(gg, c, x, y);
                 if (hover) {
                     gg.setTooltipForNextFrame(Component.literal(e.name().getString() + " × " + e.total()
                             + "\n" + e.zones()
@@ -242,7 +242,7 @@ public final class TerminalScreen extends Screen {
                 StorageService.ItemEntry e = itemList.get(idx);
                 gg.item(e.icon(), x + 1, y + 1);
                 String c = countText(e.total());
-                gg.text(font, c, x + CELL - 1 - font.width(c), y + CELL - 9, 0xFFFFFFFF, true);
+                drawCount(gg, c, x, y);
                 if (hover) gg.setTooltipForNextFrame(font, e.icon(), mouseX, mouseY);
             }
         }
@@ -370,7 +370,7 @@ public final class TerminalScreen extends Screen {
             gg.outline(ix, iy, CELL, CELL, 0xFF2A3644);
             gg.item(icon, ix + 1, iy + 1);
             String c = countText(grp.need());
-            gg.text(font, c, ix + CELL - 1 - font.width(c), iy + CELL - 9, 0xFFFFFFFF, true);
+            drawCount(gg, c, ix, iy);
             if (inRect(mouseX, mouseY, ix, iy, CELL, CELL)) {
                 StringBuilder sb = new StringBuilder("需要 ").append(grp.need()).append("，已有 ").append(hv).append("；可用: ");
                 int n = 0;
@@ -471,7 +471,7 @@ public final class TerminalScreen extends Screen {
             gg.item(stack, x + 1, y + 1);
             if (stack.getCount() > 1) {
                 String c = countText(stack.getCount());
-                gg.text(font, c, x + CELL - 1 - font.width(c), y + CELL - 9, 0xFFFFFFFF, true);
+                drawCount(gg, c, x, y);
             }
             if (hover) gg.setTooltipForNextFrame(font, stack, mouseX, mouseY);
         }
@@ -493,6 +493,23 @@ public final class TerminalScreen extends Screen {
 
     private static boolean inRect(double mx, double my, int x, int y, int w, int h) {
         return mx >= x && mx < x + w && my >= y && my < y + h;
+    }
+
+    /** 在格子右下角绘制数量：文字宽度超过格子时自动缩小，避免与图标/相邻格子重叠。 */
+    private void drawCount(GuiGraphicsExtractor gg, String c, int x, int y) {
+        int w = font.width(c);
+        int maxW = CELL - 2;
+        if (w <= maxW) {
+            gg.text(font, c, x + CELL - 1 - w, y + CELL - 9, 0xFFFFFFFF, true);
+            return;
+        }
+        float s = maxW / (float) w;
+        org.joml.Matrix3x2fStack pose = gg.pose();
+        pose.pushMatrix();
+        pose.translate(x + CELL - 1 - w * s, y + CELL - 1 - 8f * s);
+        pose.scale(s, s);
+        gg.text(font, c, 0, 0, 0xFFFFFFFF, true);
+        pose.popMatrix();
     }
 
     private static String countText(long n) {

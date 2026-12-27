@@ -52,6 +52,7 @@ Minecraft Java 版 **26.1.2** 的 **Fabric 客户端模组**：扫描附近容�
 | `craftOutputToContainer` | 合成成品去向：false（默认）放进背包，true 自动存入附近容器（合成页也有同名开关按钮） |
 | `settleTicks` | 容器点击后等待服务端确认的 tick 数（0-10，默认 2），延迟高可调大 |
 | `craftAmount` / `craftAmountByItems` | 合成页"数量"的数值与单位（false=合成次数，true=成品个数） |
+| `zoneCustomReach` | 分区自定范围上限（格，0=自动使用交互上限）；可设得更小，立即生效于重圈 |
 | `zoneSafeMargin` | 智能创建分区时的安全边距（格，默认 0.5）：只圈选交互距离内留出该边距的容器 |
 | `craftableOnly` | 合成页"可做"过滤：开启后配方列表只显示材料足够可合成的配方 |
 | `showZoneRange` | 是否在世界内渲染分区的可交互范围线框（默认 true） |

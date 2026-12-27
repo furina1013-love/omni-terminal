@@ -54,6 +54,8 @@ public final class OmniConfig {
     public boolean craftableOnly = false;
     /** 智能创建分区时的安全边距（格）：只圈选距离 <= (交互上限 - 边距) 的容器，保证位置稍微走动也不会够不到（0-3）。 */
     public double zoneSafeMargin = 0.5;
+    /** 分区自定范围上限（格，0 = 自动使用交互距离上限 blockInteractionRange + 1.0）；大于 0 时取 min(自定义, 交互上限)，可以更小。 */
+    public double zoneCustomReach = 0.0;
     /** 合成材料变种偏好：key = 可替换材料组的物品 id 列表，value = 优先使用的物品 id 顺序。 */
     public Map<String, List<String>> craftPreferences = new LinkedHashMap<>();
     /** 合成时禁用的材料变种：key 同上，value = 禁用的物品 id 列表。 */
@@ -98,6 +100,7 @@ public final class OmniConfig {
         openTimeoutMs = Math.max(800, Math.min(5000, openTimeoutMs));
         settleTicks = Math.max(0, Math.min(10, settleTicks));
         zoneSafeMargin = Math.max(0.0, Math.min(3.0, zoneSafeMargin));
+        zoneCustomReach = Math.max(0.0, Math.min(10.0, zoneCustomReach));
         craftAmount = Math.max(1, Math.min(9999, craftAmount));
         if (craftPreferences == null) craftPreferences = new LinkedHashMap<>();
         if (craftDisabled == null) craftDisabled = new LinkedHashMap<>();

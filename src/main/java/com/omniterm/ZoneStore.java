@@ -10,10 +10,15 @@ import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Deque;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
@@ -138,10 +143,16 @@ public final class ZoneStore {
         z.y = pos.getY();
         z.z = pos.getZ();
         z.reach = mc.player.blockInteractionRange() + 1.0;
-        z.containers.addAll(reachableContainers(mc, mc.player.getEyePosition(), z.reach, OmniConfig.get().zoneSafeMargin));
+        z.containers.addAll(reachableContainers(mc, mc.player.getEyePosition(), effectiveReach(z), OmniConfig.get().zoneSafeMargin));
         ZONES.add(z);
         save(mc);
         return z;
+    }
+
+    /** 有效范围上限：自定范围 > 0 时取 min(自定, 创建时的交互上限)，否则用创建时的交互上限。 */
+    public static double effectiveReach(Zone z) {
+        double custom = OmniConfig.get().zoneCustomReach;
+        return custom > 0 ? Math.min(custom, z.reach) : z.reach;
     }
 
     /** 按锚点眼高和已记录的距离上限重新智能圈选容器（"重圈"按钮）。 */
@@ -149,9 +160,142 @@ public final class ZoneStore {
         if (mc.level == null) return;
         Vec3 eye = new Vec3(z.x + 0.5, z.y + 1.62, z.z + 0.5);
         z.containers.clear();
-        z.containers.addAll(reachableContainers(mc, eye, z.reach, OmniConfig.get().zoneSafeMargin));
+        z.containers.addAll(reachableContainers(mc, eye, effectiveReach(z), OmniConfig.get().zoneSafeMargin));
         z.snapshots.keySet().removeIf(p -> !z.containers.contains(p));
         save(mc);
+    }
+
+    private static boolean isSecondaryChest(Minecraft mc, BlockPos pos) {
+        BlockState state = mc.level.getBlockState(pos);
+        if (state.hasProperty(ChestBlock.TYPE) && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
+            Direction dir = ChestBlock.getConnectedDirection(state);
+            if (dir != null && pos.relative(dir).compareTo(pos) < 0) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 自动分区：识别玩家 16 格内尚未分到任何分区的容器，按相邻（切比雪夫距离 <= 2）聚成一簇簇容器墙，
+     * 为每一簇自动挑选能覆盖最多容器的站立点作为锚点（不一定是玩家当前位置），并把该点能覆盖的容器划入分区。
+     * 一簇容器如果一次站不下，会拆成多个分区。返回新建分区数量。
+     */
+    public static int autoCreateZones(Minecraft mc) {
+        if (mc.level == null || mc.player == null) return 0;
+        ensureLoaded(mc);
+        String w = worldKey(mc);
+        String d = dimensionKey(mc);
+        Set<BlockPos> used = new HashSet<>();
+        for (Zone z : ZONES) {
+            if (z.world.equals(w) && z.dimension.equals(d)) used.addAll(z.containers);
+        }
+        double serverLimit = mc.player.blockInteractionRange() + 1.0;
+        double custom = OmniConfig.get().zoneCustomReach;
+        double baseLimit = custom > 0 ? Math.min(custom, serverLimit) : serverLimit;
+        double limit = Math.max(1.0, baseLimit - OmniConfig.get().zoneSafeMargin);
+        double limit2 = limit * limit;
+        BlockPos origin = mc.player.blockPosition();
+        int R = 16;
+        List<BlockPos> all = new ArrayList<>();
+        for (BlockPos p : BlockPos.betweenClosed(origin.offset(-R, -R, -R), origin.offset(R, R, R))) {
+            BlockPos pos = p.immutable();
+            if (used.contains(pos)) continue;
+            if (!(mc.level.getBlockEntity(pos) instanceof Container c) || c.getContainerSize() <= 0) continue;
+            if (isSecondaryChest(mc, pos)) continue;
+            all.add(pos);
+        }
+        // 连通聚类
+        List<List<BlockPos>> clusters = new ArrayList<>();
+        boolean[] seen = new boolean[all.size()];
+        for (int i = 0; i < all.size(); i++) {
+            if (seen[i]) continue;
+            List<BlockPos> cl = new ArrayList<>();
+            Deque<Integer> stack = new ArrayDeque<>();
+            stack.push(i);
+            seen[i] = true;
+            while (!stack.isEmpty()) {
+                int idx = stack.pop();
+                BlockPos a = all.get(idx);
+                cl.add(a);
+                for (int j = 0; j < all.size(); j++) {
+                    if (seen[j]) continue;
+                    BlockPos b = all.get(j);
+                    if (Math.abs(a.getX() - b.getX()) <= 2 && Math.abs(a.getY() - b.getY()) <= 2
+                            && Math.abs(a.getZ() - b.getZ()) <= 2) {
+                        seen[j] = true;
+                        stack.push(j);
+                    }
+                }
+            }
+            clusters.add(cl);
+        }
+        int created = 0;
+        int nameIdx = zonesFor(mc).size() + 1;
+        int ext = (int) Math.ceil(limit) + 1;
+        for (List<BlockPos> cl : clusters) {
+            List<BlockPos> remaining = new ArrayList<>(cl);
+            int guard = 0;
+            while (!remaining.isEmpty() && guard++ < 64) {
+                int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+                int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+                for (BlockPos cp : remaining) {
+                    minX = Math.min(minX, cp.getX()); maxX = Math.max(maxX, cp.getX());
+                    minY = Math.min(minY, cp.getY()); maxY = Math.max(maxY, cp.getY());
+                    minZ = Math.min(minZ, cp.getZ()); maxZ = Math.max(maxZ, cp.getZ());
+                }
+                BlockPos bestPos = null;
+                List<BlockPos> bestCovered = null;
+                double bestAvgDist = Double.MAX_VALUE;
+                for (BlockPos p : BlockPos.betweenClosed(new BlockPos(minX - ext, minY - ext, minZ - ext),
+                        new BlockPos(maxX + ext, maxY + ext, maxZ + ext))) {
+                    BlockPos cand = p.immutable();
+                    if (!mc.level.isEmptyBlock(cand) || !mc.level.isEmptyBlock(cand.above())) continue;
+                    if (mc.level.isEmptyBlock(cand.below())) continue;
+                    if (mc.level.getBlockEntity(cand.below()) instanceof Container) continue;
+                    Vec3 eye = new Vec3(cand.getX() + 0.5, cand.getY() + 1.62, cand.getZ() + 0.5);
+                    List<BlockPos> covered = new ArrayList<>();
+                    double distSum = 0;
+                    for (BlockPos cp : remaining) {
+                        if (new AABB(cp).distanceToSqr(eye) < limit2) {
+                            covered.add(cp);
+                            double dx = cp.getX() + 0.5 - eye.x;
+                            double dz = cp.getZ() + 0.5 - eye.z;
+                            distSum += dx * dx + dz * dz;
+                        }
+                    }
+                    if (covered.isEmpty()) continue;
+                    double avgDist = distSum / covered.size();
+                    boolean better = bestPos == null || covered.size() > bestCovered.size()
+                            || (covered.size() == bestCovered.size() && avgDist < bestAvgDist - 1e-6)
+                            || (covered.size() == bestCovered.size() && Math.abs(avgDist - bestAvgDist) <= 1e-6
+                            && cand.getY() < bestPos.getY());
+                    if (better) {
+                        bestPos = cand;
+                        bestCovered = covered;
+                        bestAvgDist = avgDist;
+                    }
+                }
+                if (bestPos == null) break;
+                final BlockPos anchorPos = bestPos;
+                List<BlockPos> sorted = new ArrayList<>(bestCovered);
+                sorted.sort(Comparator.comparingDouble(p -> p.distSqr(anchorPos)));
+                Zone z = new Zone();
+                z.id = Long.toHexString(System.nanoTime() ^ (long) (Math.random() * Long.MAX_VALUE));
+                z.name = "分区 " + nameIdx++;
+                z.world = w;
+                z.dimension = d;
+                z.color = COLORS[nextColor++ % COLORS.length];
+                z.x = anchorPos.getX();
+                z.y = anchorPos.getY();
+                z.z = anchorPos.getZ();
+                z.reach = serverLimit;
+                z.containers.addAll(sorted);
+                ZONES.add(z);
+                remaining.removeAll(bestCovered);
+                created++;
+            }
+        }
+        if (created > 0) save(mc);
+        return created;
     }
 
     /**
@@ -246,7 +390,7 @@ public final class ZoneStore {
                 if (z.containers.isEmpty() && mc.level != null) {
                     // 老版本分区没有容器列表：按锚点眼高与记录的距离补齐一次
                     Vec3 eye = new Vec3(z.x + 0.5, z.y + 1.62, z.z + 0.5);
-                    z.containers.addAll(reachableContainers(mc, eye, z.reach, 0.0));
+                    z.containers.addAll(reachableContainers(mc, eye, effectiveReach(z), 0.0));
                 }
                 ZONES.add(z);
                 nextColor++;
