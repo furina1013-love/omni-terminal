@@ -120,24 +120,79 @@ final class ZoneOverlay {
     private static void renderHud(GuiGraphicsExtractor gg, DeltaTracker delta) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || mc.screen != null) return;
+        List<ZoneStore.Zone> zones = ZoneStore.zonesFor(mc);
+        // 世界中的分区名标签（投影到屏幕，跟随分区锚点）
+        for (ZoneStore.Zone z : zones) {
+            Vec3 anchorTop = new Vec3(z.x + 0.5, z.y + 2.4, z.z + 0.5);
+            double[] sp = project(mc, anchorTop, gg.guiWidth(), gg.guiHeight());
+            if (sp == null) continue;
+            double sx = sp[0], sy = sp[1], dist = sp[2];
+            if (dist > 48 || sx < 16 || sx > gg.guiWidth() - 16 || sy < 12 || sy > gg.guiHeight() - 30) continue;
+            String label = z.name;
+            int w = mc.font.width(label);
+            int tx = (int) Math.round(sx - w / 2.0);
+            int ty = (int) Math.round(sy);
+            int zc = 0xFF000000 | z.color;
+            gg.fill(tx - 3, ty - 2, tx + w + 3, ty + 10, 0xA0000000);
+            gg.outline(tx - 4, ty - 3, w + 8, 14, zc);
+            gg.text(mc.font, label, tx, ty, 0xFFFFFFFF, true);
+        }
         ZoneStore.Zone az = StorageService.get().activeZone();
         int x = 4;
         int y = 4;
         String line = az != null ? "分区: " + az.name : "未在分区内（终端为全局视图）";
         if (az != null && !az.queue.isEmpty()) line += " · 队列 " + az.queue.size();
         gg.text(mc.font, line, x, y, 0xFFFFFFFF, true);
-        // "前往分区"指引：经验条上方居中，带方向箭头
-        for (ZoneStore.Zone z : ZoneStore.zonesFor(mc)) {
+        // "前往分区"指引：经验条上方居中，箭头按镜头朝向实时旋转
+        for (ZoneStore.Zone z : zones) {
             if (z.queue.isEmpty()) continue;
             Vec3 p = mc.player.position();
             double dx = z.x + 0.5 - p.x;
             double dz = z.z + 0.5 - p.z;
             double dist = Math.sqrt(dx * dx + dz * dz + (z.y - p.y) * (z.y - p.y));
-            String arrow = arrowFor(dx, dz);
-            Component text = Component.literal(arrow + " 前往「" + z.name + "」" + (int) Math.ceil(dist)
-                    + "格 · 队列 " + z.queue.size());
-            gg.centeredText(mc.font, text, gg.guiWidth() / 2, gg.guiHeight() - 64, 0xFFFFD36E);
+            String label = "前往「" + z.name + "」" + (int) Math.ceil(dist) + "格 · 队列 " + z.queue.size();
+            int tw = mc.font.width(label);
+            int cx = gg.guiWidth() / 2;
+            int ty = gg.guiHeight() - 64;
+            int tx = cx - tw / 2;
+            org.joml.Vector3f dir = new org.joml.Vector3f((float) dx, 0f, (float) dz);
+            new org.joml.Quaternionf(mc.gameRenderer.getMainCamera().rotation()).conjugate().transform(dir);
+            double angle = Math.atan2(dir.z, dir.x);
+            drawArrow(gg, tx - 14, ty + 4, angle, 0xFFFFD36E);
+            gg.text(mc.font, label, tx, ty, 0xFFFFD36E, true);
             break;
+        }
+    }
+
+    /** 可旋转的 2D 箭头（指向 +x 时 angle=0，angle 为屏幕坐标系弧度）。 */
+    private static void drawArrow(GuiGraphicsExtractor gg, int cx, int cy, double angle, int color) {
+        org.joml.Matrix3x2fStack pose = gg.pose();
+        pose.pushMatrix();
+        pose.translate((float) cx, (float) cy);
+        pose.rotate((float) angle);
+        gg.fill(-10, -1, 3, 1, color);
+        for (int i = 0; i < 4; i++) {
+            int half = 4 - i;
+            gg.fill(2 + i, -half, 3 + i, half, color);
+        }
+        pose.popMatrix();
+    }
+
+    /** 把世界坐标投影到屏幕坐标：返回 {sx, sy, 距离}，在镜头背后时返回 null。 */
+    private static double[] project(Minecraft mc, Vec3 world, int guiW, int guiH) {
+        try {
+            Vec3 camPos = mc.gameRenderer.getMainCamera().position();
+            Vec3 rel = world.subtract(camPos);
+            org.joml.Vector3f v = new org.joml.Vector3f((float) rel.x, (float) rel.y, (float) rel.z);
+            new org.joml.Quaternionf(mc.gameRenderer.getMainCamera().rotation()).conjugate().transform(v);
+            if (v.z >= -0.1f) return null;
+            double depth = -v.z;
+            double f = (guiH / 2.0) / Math.tan(Math.toRadians(mc.gameRenderer.getMainCamera().getFov()) / 2.0);
+            double sx = guiW / 2.0 + (v.x / depth) * f;
+            double sy = guiH / 2.0 - (v.y / depth) * f;
+            return new double[]{sx, sy, Math.sqrt(rel.x * rel.x + rel.y * rel.y + rel.z * rel.z)};
+        } catch (Exception e) {
+            return null;
         }
     }
 

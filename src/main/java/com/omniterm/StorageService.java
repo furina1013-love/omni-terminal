@@ -137,6 +137,8 @@ public final class StorageService {
     private boolean recipesDirty;
     private Minecraft dirtyMc;
     private boolean craftCollectStarted;
+    private boolean craftReplaced;
+    private Set<BlockPos> scanKeep = new HashSet<>();
     private final Map<Item, Integer> craftCollectTotals = new LinkedHashMap<>();
     private final Map<Item, Integer> craftCollectNeed = new LinkedHashMap<>();
     private final Deque<BlockPos> craftCollectQueue = new ArrayDeque<>();
@@ -278,6 +280,7 @@ public final class StorageService {
         settling = false;
         craftPlan = null;
         craftCollectStarted = false;
+        craftReplaced = false;
         craftCollectQueue.clear();
         craftCollectNeed.clear();
         craftCollectTotals.clear();
@@ -303,6 +306,7 @@ public final class StorageService {
         settling = false;
         craftPlan = null;
         craftCollectStarted = false;
+        craftReplaced = false;
         craftCollectQueue.clear();
         craftCollectNeed.clear();
         craftCollectTotals.clear();
@@ -339,36 +343,33 @@ public final class StorageService {
     }
 
     private void beginScan(Minecraft mc) {
-        Map<BlockPos, Snapshot> oldSnaps = new HashMap<>(snapshots);
-        snapshots.clear();
-        items.clear();
+        // 重新扫描时保留旧快照，逐容器覆盖，不再先清空列表（避免物品"消失又出现"的闪烁）
         recipes = new ArrayList<>();
         recipeGroups = new ArrayList<>();
         recipesDirty = false;
-        List<BlockPos> candidates;
+        List<BlockPos> candidates = new ArrayList<>();
+        Set<BlockPos> keep = new HashSet<>();
         if (activeZone != null && !activeZone.containers.isEmpty()) {
             // 分区只扫描智能圈选的容器；暂时够不到的容器保留旧缓存，不丢数据
-            candidates = new ArrayList<>();
             LocalPlayer player = mc.player;
             for (BlockPos pos : activeZone.containers) {
                 if (!(mc.level.getBlockEntity(pos) instanceof Container container) || container.getContainerSize() <= 0) continue;
-                if (!player.isWithinBlockInteractionRange(pos, 1.0)) {
-                    Snapshot prev = oldSnaps.get(pos);
-                    if (prev != null) snapshots.put(pos, prev);
-                    continue;
-                }
+                keep.add(pos);
+                if (!player.isWithinBlockInteractionRange(pos, 1.0)) continue;
                 candidates.add(pos);
             }
             BlockPos origin = player.blockPosition();
             candidates.sort(Comparator.comparingDouble(p -> origin.distSqr(p)));
         } else {
             candidates = findContainers(mc);
+            keep.addAll(candidates);
             if (activeZone != null) {
                 activeZone.containers.clear();
                 activeZone.containers.addAll(candidates);
                 ZoneStore.requestSave(mc);
             }
         }
+        scanKeep = keep;
         pendingScan = new ArrayDeque<>();
         boolean share = shareChestTracker();
         for (BlockPos pos : candidates) {
@@ -499,6 +500,7 @@ public final class StorageService {
     private void finishScan(Minecraft mc) {
         session = null;
         mode = Mode.IDLE;
+        snapshots.keySet().retainAll(scanKeep); // 已不存在的容器在扫描结束后再移除
         status = "在线 " + snapshots.size() + " 个容器";
         rebuildItems();
         syncZone(mc);
@@ -616,7 +618,10 @@ public final class StorageService {
         while (true) {
             if (session == null) {
                 if (takeRemaining <= 0 || takeFull) return true;
-                BlockPos next = takeQueue.poll();
+                BlockPos next;
+                while ((next = takeQueue.poll()) != null && !snapshotHasItem(next, takeRef)) {
+                    // 快照里已经没有这个物品了，跳过
+                }
                 if (next == null) return true;
                 if (mc.player.isShiftKeyDown()) {
                     takeQueue.addFirst(next);
@@ -957,6 +962,7 @@ public final class StorageService {
         craftSettle = 0;
         takeJobActive = false;
         craftCollectStarted = false;
+        craftReplaced = false;
         craftCollectQueue.clear();
         craftCollectNeed.clear();
         craftCollectTotals.clear();
@@ -1006,8 +1012,15 @@ public final class StorageService {
         while (true) {
             if (session == null) {
                 BlockPos next = craftCollectQueue.poll();
+                while (next != null && !snapshotHasNeeded(next)) {
+                    next = craftCollectQueue.poll(); // 需要的材料已经拿够了，跳过这些容器，不再多翻
+                }
                 if (next == null) {
-                    craftStep = 1; // 容器里能拿的都拿了，交给工作台按现有材料尽量做
+                    if (!craftCollectNeed.isEmpty()) {
+                        finishCraft(mc, "材料不足，未进行合成（已取出的材料留在背包）");
+                    } else {
+                        craftStep = 1;
+                    }
                     return;
                 }
                 if (mc.player.isShiftKeyDown()) {
@@ -1132,7 +1145,7 @@ public final class StorageService {
             mc.gameMode.handlePlaceRecipe(s.menu().containerId, craftRecipeId, craftUseMax);
             craftIterations = 0;
             craftEmptyTicks = 0;
-            craftDeadline = System.currentTimeMillis() + 4000L;
+            craftDeadline = System.currentTimeMillis() + 1500L;
             craftStep = 2;
         } else if (s.phase() == ContainerSession.Phase.FAILED || s.phase() == ContainerSession.Phase.CLOSED) {
             s.abort(mc);
@@ -1186,11 +1199,12 @@ public final class StorageService {
         }
         craftEmptyTicks++;
         if (gridEmpty || craftEmptyTicks >= 15 || System.currentTimeMillis() > craftDeadline) {
-            if (craftTaken < craftTarget) {
-                // 次数还没到：让服务端用背包里剩下的材料再放一批
+            if (craftTaken < craftTarget && !craftReplaced) {
+                // 次数还没到：让服务端用背包里剩下的材料再试放一批（只重试一次，避免卡住循环等超时）
+                craftReplaced = true;
                 mc.gameMode.handlePlaceRecipe(s.menu().containerId, craftRecipeId, true);
                 craftEmptyTicks = 0;
-                craftDeadline = System.currentTimeMillis() + 4000L;
+                craftDeadline = System.currentTimeMillis() + 1500L;
                 craftStep = 2;
                 return;
             }
@@ -1205,7 +1219,8 @@ public final class StorageService {
         craftIterations++;
         craftTaken++;
         craftEmptyTicks = 0;
-        craftDeadline = System.currentTimeMillis() + 4000L;
+        craftReplaced = false;
+        craftDeadline = System.currentTimeMillis() + 1500L;
         craftStep = 3;
     }
 
@@ -1216,6 +1231,7 @@ public final class StorageService {
         }
         craftPlan = null;
         craftCollectStarted = false;
+        craftReplaced = false;
         craftCollectQueue.clear();
         craftCollectNeed.clear();
         craftCollectTotals.clear();
@@ -1232,7 +1248,7 @@ public final class StorageService {
                 status = "合成完成，存入容器中...";
             }
         } else {
-            status = message != null ? message : "合成完成（" + craftTaken + " 次）";
+            status = message != null ? message : (craftTaken > 0 ? "合成完成（" + craftTaken + " 次）" : "合成未完成（材料或工作台不可用）");
         }
         markRecipesDirty(mc);
     }
@@ -1331,7 +1347,10 @@ public final class StorageService {
         while (true) {
             if (session == null) {
                 if (depositRemaining <= 0) return true;
-                BlockPos next = depositQueue.poll();
+                BlockPos next;
+                while ((next = depositQueue.poll()) != null && !snapshotHasSpace(next, depositRef)) {
+                    // 快照里已经没有空间了，跳过
+                }
                 if (next == null) return true;
                 if (mc.player.isShiftKeyDown()) {
                     depositQueue.addFirst(next);
@@ -1565,21 +1584,35 @@ public final class StorageService {
 
     /** 所有分区缓存 + 当前位置（未分区）容器的聚合列表（全局视图用）。 */
     public List<GlobalItem> globalItems(Minecraft mc, String query) {
+        return aggregateZones(mc, query, false);
+    }
+
+    /** 除当前所在分区外的其它分区物品（当前分区视图搜不到时用于指引前往其它分区）。 */
+    public List<GlobalItem> otherZoneItems(Minecraft mc, String query) {
+        return aggregateZones(mc, query, true);
+    }
+
+    private List<GlobalItem> aggregateZones(Minecraft mc, String query, boolean excludeActive) {
         String[] tokens = tokens(query);
         List<ItemStack> icons = new ArrayList<>();
         List<String> search = new ArrayList<>();
         List<Map<String, Long>> byZone = new ArrayList<>();
         List<Long> totals = new ArrayList<>();
         Map<String, String> zoneNames = new LinkedHashMap<>();
+        Map<String, Double> zoneDist = new LinkedHashMap<>();
+        Vec3 ppos = mc.player != null ? mc.player.position() : Vec3.ZERO;
         List<ZoneStore.Zone> zones = ZoneStore.zonesFor(mc);
         for (ZoneStore.Zone z : zones) {
+            if (excludeActive && activeZone != null && activeZone.id.equals(z.id)) continue;
             zoneNames.put(z.id, z.name);
+            zoneDist.put(z.id, ppos.distanceToSqr(z.x + 0.5, z.y, z.z + 0.5));
             boolean isActive = activeZone != null && activeZone.id.equals(z.id);
             Map<BlockPos, Snapshot> snaps = isActive ? snapshots : z.snapshots;
             accumulate(snaps, z.id, icons, search, byZone, totals);
         }
-        if (activeZone == null && !snapshots.isEmpty()) {
+        if (!excludeActive && activeZone == null && !snapshots.isEmpty()) {
             zoneNames.put("current", "当前位置");
+            zoneDist.put("current", 0.0);
             accumulate(snapshots, "current", icons, search, byZone, totals);
         }
         List<GlobalItem> out = new ArrayList<>();
@@ -1587,12 +1620,19 @@ public final class StorageService {
             if (!matches(tokens, search.get(i), "")) continue;
             Map<String, Long> zmap = byZone.get(i);
             List<Map.Entry<String, Long>> ents = new ArrayList<>(zmap.entrySet());
+            // 摘要按数量从多到少；队列目标选离玩家最近且有该物品的分区（避免被指引到很远的区）
+            List<Map.Entry<String, Long>> byDist = new ArrayList<>(zmap.entrySet());
+            byDist.sort((a, b) -> {
+                double da = zoneDist.getOrDefault(a.getKey(), Double.MAX_VALUE);
+                double db = zoneDist.getOrDefault(b.getKey(), Double.MAX_VALUE);
+                int c = Double.compare(da, db);
+                return c != 0 ? c : Long.compare(b.getValue(), a.getValue());
+            });
+            String primary = byDist.isEmpty() ? null : byDist.get(0).getKey();
             ents.sort((a, b) -> Long.compare(b.getValue(), a.getValue()));
-            String primary = null;
             StringBuilder sb = new StringBuilder();
             for (Map.Entry<String, Long> e : ents) {
                 String zn = zoneNames.getOrDefault(e.getKey(), e.getKey());
-                if (primary == null) primary = e.getKey();
                 if (sb.length() > 0) sb.append("、");
                 sb.append(zn).append("(").append(e.getValue()).append(")");
                 if (sb.length() > 24) {
@@ -1643,6 +1683,34 @@ public final class StorageService {
             h.unwrapKey().ifPresent(k -> sb.append(k.identifier().toString().toLowerCase(Locale.ROOT)).append(' '));
         }
         return sb.toString();
+    }
+
+    private boolean snapshotHasItem(BlockPos pos, ItemStack ref) {
+        Snapshot s = snapshots.get(pos);
+        if (s == null) return true;
+        for (ItemStack st : s.slots()) {
+            if (!st.isEmpty() && ItemStack.isSameItemSameComponents(st, ref)) return true;
+        }
+        return false;
+    }
+
+    private boolean snapshotHasSpace(BlockPos pos, ItemStack ref) {
+        Snapshot s = snapshots.get(pos);
+        if (s == null) return true;
+        for (ItemStack st : s.slots()) {
+            if (st.isEmpty()) return true;
+            if (ItemStack.isSameItemSameComponents(st, ref) && st.getCount() < st.getMaxStackSize()) return true;
+        }
+        return false;
+    }
+
+    private boolean snapshotHasNeeded(BlockPos pos) {
+        Snapshot s = snapshots.get(pos);
+        if (s == null) return true;
+        for (ItemStack st : s.slots()) {
+            if (!st.isEmpty() && craftCollectNeed.containsKey(st.getItem())) return true;
+        }
+        return false;
     }
 
     private static boolean shareChestTracker() {

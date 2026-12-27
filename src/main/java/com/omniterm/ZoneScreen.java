@@ -2,7 +2,9 @@ package com.omniterm;
 
 import java.util.List;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.phys.Vec3;
@@ -25,6 +27,9 @@ public final class ZoneScreen extends Screen {
     private int scroll;
     private String message = "";
     private long messageAt;
+    private ZoneStore.Zone editing;
+    private EditBox nameBox;
+    private int editingRowY = -1000;
 
     public ZoneScreen(Screen parent) {
         super(Component.literal("Zones"));
@@ -68,7 +73,7 @@ public final class ZoneScreen extends Screen {
         if (message != null && !message.isEmpty() && System.currentTimeMillis() - messageAt < 4000) {
             gg.text(font, Component.literal(trim(message, PANEL_W - 24)), left + 12, top + 10, 0xFFFFD36E);
         } else {
-            gg.text(font, Component.literal("分区管理（锚点 2.5 格内激活 · 自动分区识别 16 格内容器墙）"),
+            gg.text(font, Component.literal("分区管理（点名字重命名 · 自动分区识别 16 格内容器墙）"),
                     left + 12, top + 10, 0xFF8FD3FF);
         }
         List<ZoneStore.Zone> zones = ZoneStore.zonesFor(minecraft);
@@ -84,7 +89,9 @@ public final class ZoneScreen extends Screen {
             int y = top + 26 + i * ROW_H;
             gg.fill(left + 10, y + 2, left + 22, y + 14, 0xFF000000 | z.color);
             gg.outline(left + 10, y + 2, 12, 12, 0xFFE0E0E0);
-            gg.text(font, Component.literal(trim(z.name, 84)), left + 28, y + 4, 0xFFFFFFFF);
+            if (editing != z) {
+                gg.text(font, Component.literal(trim(z.name, 84)), left + 28, y + 4, 0xFFFFFFFF);
+            }
             int containers = z.containers.size();
             int kinds = 0;
             for (StorageService.Snapshot s : z.snapshots.values()) {
@@ -128,6 +135,12 @@ public final class ZoneScreen extends Screen {
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
         double mx = event.x();
         double my = event.y();
+        if (editing != null) {
+            if (mx >= left + 26 && mx < left + 200 && my >= editingRowY - 3 && my < editingRowY + 15) {
+                return super.mouseClicked(event, doubleClick); // 点在输入框内，让 EditBox 处理光标
+            }
+            commitRename();
+        }
         int by1 = top + panelH - 40;
         int by2 = top + panelH - 22;
         if (inRect(mx, my, left + 10, by1, 86, 14)) {
@@ -197,6 +210,10 @@ public final class ZoneScreen extends Screen {
         for (int i = 0; i < Math.min(MAX_ROWS, zones.size()); i++) {
             ZoneStore.Zone z = zones.get(scroll + i);
             int y = top + 26 + i * ROW_H;
+            if (my >= y + 1 && my < y + 16 && mx >= left + 26 && mx < left + 194) {
+                startRename(z, y);
+                return true;
+            }
             if (my >= y + 2 && my < y + 16 && mx >= left + 232 && mx < left + 268) {
                 ZoneStore.reselectContainers(minecraft, z);
                 if (StorageService.get().activeZone() == z) {
@@ -215,8 +232,59 @@ public final class ZoneScreen extends Screen {
         return super.mouseClicked(event, doubleClick);
     }
 
+    private void startRename(ZoneStore.Zone z, int rowY) {
+        cancelRename();
+        editing = z;
+        editingRowY = rowY;
+        nameBox = new EditBox(font, left + 26, rowY - 2, 172, 16, Component.literal("分区名"));
+        nameBox.setMaxLength(24);
+        nameBox.setValue(z.name);
+        addRenderableWidget(nameBox);
+        setFocused(nameBox);
+        nameBox.setFocused(true);
+    }
+
+    private void cancelRename() {
+        if (nameBox != null) {
+            removeWidget(nameBox);
+        }
+        nameBox = null;
+        editing = null;
+        editingRowY = -1000;
+    }
+
+    private void commitRename() {
+        if (editing != null && nameBox != null) {
+            String v = nameBox.getValue().trim();
+            if (!v.isEmpty()) {
+                editing.name = v.length() > 24 ? v.substring(0, 24) : v;
+                if (minecraft != null) ZoneStore.save(minecraft);
+                say("已重命名为「" + editing.name + "」");
+            }
+        }
+        cancelRename();
+    }
+
+    @Override
+    public boolean keyPressed(KeyEvent event) {
+        if (editing != null) {
+            int k = event.key();
+            if (k == org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER || k == org.lwjgl.glfw.GLFW.GLFW_KEY_KP_ENTER) {
+                commitRename();
+                return true;
+            }
+            if (k == org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE) {
+                cancelRename();
+                return true;
+            }
+            if (nameBox != null && nameBox.keyPressed(event)) return true;
+        }
+        return super.keyPressed(event);
+    }
+
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (editing != null) commitRename();
         int n = ZoneStore.zonesFor(minecraft).size();
         int maxScroll = Math.max(0, n - MAX_ROWS);
         scroll = Math.max(0, Math.min(maxScroll, scroll - (int) Math.signum(scrollY)));
@@ -230,6 +298,7 @@ public final class ZoneScreen extends Screen {
 
     @Override
     public void onClose() {
+        commitRename();
         if (minecraft != null) minecraft.setScreen(parent);
     }
 }

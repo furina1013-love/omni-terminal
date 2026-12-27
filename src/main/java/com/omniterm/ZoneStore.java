@@ -191,7 +191,9 @@ public final class ZoneStore {
         double serverLimit = mc.player.blockInteractionRange() + 1.0;
         double custom = OmniConfig.get().zoneCustomReach;
         double baseLimit = custom > 0 ? Math.min(custom, serverLimit) : serverLimit;
-        double limit = Math.max(1.0, baseLimit - OmniConfig.get().zoneSafeMargin);
+        // 自动分区用完整的有效范围判定（不再扣安全边距），避免"明明一站能全包却拆成两个区"；
+        // 站点选择时选覆盖最多、且离容器最"居中"的位置，天然留出余量。
+        double limit = Math.max(1.0, baseLimit);
         double limit2 = limit * limit;
         BlockPos origin = mc.player.blockPosition();
         int R = 16;
@@ -244,7 +246,8 @@ public final class ZoneStore {
                 }
                 BlockPos bestPos = null;
                 List<BlockPos> bestCovered = null;
-                double bestAvgDist = Double.MAX_VALUE;
+                double bestMaxDist = Double.MAX_VALUE;
+                double bestSumDist = Double.MAX_VALUE;
                 for (BlockPos p : BlockPos.betweenClosed(new BlockPos(minX - ext, minY - ext, minZ - ext),
                         new BlockPos(maxX + ext, maxY + ext, maxZ + ext))) {
                     BlockPos cand = p.immutable();
@@ -253,25 +256,33 @@ public final class ZoneStore {
                     if (mc.level.getBlockEntity(cand.below()) instanceof Container) continue;
                     Vec3 eye = new Vec3(cand.getX() + 0.5, cand.getY() + 1.62, cand.getZ() + 0.5);
                     List<BlockPos> covered = new ArrayList<>();
-                    double distSum = 0;
+                    double sumDist = 0;
+                    double maxDist = 0;
                     for (BlockPos cp : remaining) {
-                        if (new AABB(cp).distanceToSqr(eye) < limit2) {
+                        double dist2 = new AABB(cp).distanceToSqr(eye);
+                        if (dist2 < limit2) {
                             covered.add(cp);
-                            double dx = cp.getX() + 0.5 - eye.x;
-                            double dz = cp.getZ() + 0.5 - eye.z;
-                            distSum += dx * dx + dz * dz;
+                            sumDist += dist2;
+                            if (dist2 > maxDist) maxDist = dist2;
                         }
                     }
                     if (covered.isEmpty()) continue;
-                    double avgDist = distSum / covered.size();
-                    boolean better = bestPos == null || covered.size() > bestCovered.size()
-                            || (covered.size() == bestCovered.size() && avgDist < bestAvgDist - 1e-6)
-                            || (covered.size() == bestCovered.size() && Math.abs(avgDist - bestAvgDist) <= 1e-6
-                            && cand.getY() < bestPos.getY());
+                    boolean better;
+                    if (bestPos == null || covered.size() != bestCovered.size()) {
+                        better = bestPos == null || covered.size() > bestCovered.size();
+                    } else if (maxDist < bestMaxDist - 1e-6) {
+                        better = true;
+                    } else if (Math.abs(maxDist - bestMaxDist) <= 1e-6 && sumDist < bestSumDist - 1e-6) {
+                        better = true;
+                    } else {
+                        better = Math.abs(maxDist - bestMaxDist) <= 1e-6 && Math.abs(sumDist - bestSumDist) <= 1e-6
+                                && cand.getY() < bestPos.getY();
+                    }
                     if (better) {
                         bestPos = cand;
                         bestCovered = covered;
-                        bestAvgDist = avgDist;
+                        bestMaxDist = maxDist;
+                        bestSumDist = sumDist;
                     }
                 }
                 if (bestPos == null) break;

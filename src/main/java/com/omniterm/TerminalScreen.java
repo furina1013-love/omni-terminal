@@ -198,8 +198,15 @@ public final class TerminalScreen extends Screen {
         boolean showCraft = craftTab && cfg.showCraftingTab && !global;
         List<StorageService.ItemEntry> itemList = (showCraft || global) ? List.of() : service.filteredItems(q);
         List<StorageService.GlobalItem> globalList = (global && !showCraft) ? service.globalItems(minecraft, q) : List.of();
+        List<StorageService.GlobalItem> otherList = List.of();
+        if (!showCraft && !global && itemList.isEmpty() && !q.trim().isEmpty()) {
+            // 当前分区搜不到：列出其它分区里的匹配物品，点击加入队列并指引前往
+            otherList = service.otherZoneItems(minecraft, q);
+        }
         List<StorageService.RecipeGroup> groupList = showCraft ? service.filteredRecipeGroups(q) : List.of();
-        int total = showCraft ? groupList.size() : (global ? globalList.size() : itemList.size());
+        int total = showCraft ? groupList.size() : (global ? globalList.size() : (global ? 0 : (itemList.isEmpty() ? otherList.size() : itemList.size())));
+        if (!showCraft && !global && !itemList.isEmpty()) total = itemList.size();
+        final List<StorageService.GlobalItem> shownOther = otherList;
         int totalRows = Math.max(1, (total + cols - 1) / cols);
         int maxScroll = Math.max(0, totalRows - rows);
         if (scroll > maxScroll) scroll = maxScroll;
@@ -228,9 +235,15 @@ public final class TerminalScreen extends Screen {
                 }
                 if (selectedRecipeItem == g.result().getItem()) gg.outline(x, y, CELL, CELL, 0xFFFFD36E);
                 if (hover) gg.setTooltipForNextFrame(font, g.result(), mouseX, mouseY);
-            } else if (global) {
-                StorageService.GlobalItem e = globalList.get(idx);
+            } else if (global || !shownOther.isEmpty()) {
+                boolean gviewRow = global;
+                StorageService.GlobalItem e = (gviewRow ? globalList : shownOther).get(idx);
                 gg.item(e.icon(), x + 1, y + 1);
+                if (!gviewRow) {
+                    ZoneStore.Zone pz = ZoneStore.findById(e.primaryZoneId());
+                    int zc = pz != null ? pz.color : 0x4A90D9;
+                    gg.outline(x, y, CELL, CELL, 0xFF000000 | zc);
+                }
                 String c = countText(e.total());
                 drawCount(gg, c, x, y);
                 if (hover) {
@@ -241,7 +254,8 @@ public final class TerminalScreen extends Screen {
                         lines.add(Component.literal("数量: " + e.total()));
                         lines.addAll(countBreakdown(e.icon(), e.total()));
                         lines.add(Component.literal(e.zones()));
-                        lines.add(Component.literal("点击加入取物队列（到达该分区入口自动取出）"));
+                        lines.add(Component.literal(gviewRow ? "点击加入取物队列（到达该分区入口自动取出）"
+                                : "不在当前分区 · 点击加入队列并指引前往"));
                         gg.setTooltipForNextFrame(font, lines, java.util.Optional.empty(), mouseX, mouseY);
                     } catch (Exception ex) {
                         gg.setTooltipForNextFrame(Component.literal(e.name().getString() + "\n数量: " + e.total()
@@ -310,7 +324,7 @@ public final class TerminalScreen extends Screen {
         }
 
         String help = showCraft
-                ? "合成: 点配方选择 · 切换配方 · 点材料图标设置优先/禁用变种 | 合成一次 / 合成全部"
+                ? "合成: 点配方选择 · 切换配方/切材料 · 点材料图标设变种 | 合成一次 / 合成全部"
                 : (global
                 ? "全局视图: 左键 加入队列 · 右键 1 个 · Shift 全部 → 到达该分区入口自动取出"
                 : "物品: 左键 拿到鼠标 · 右键 1 个 · Shift 全部进背包 | 背包: 点击拾取/放下 · Shift 存入这一组");
@@ -362,11 +376,20 @@ public final class TerminalScreen extends Screen {
         gg.text(font, Component.literal(trim(g.result().getHoverName().getString(), INFO_W)), infoX, gridY + 76, 0xFFFFFFFF);
         gg.text(font, Component.literal("配方 " + (Math.min(selectedVariant, g.variants().size() - 1) + 1) + "/" + g.variants().size()),
                 infoX, gridY + 90, 0xFF9CDCFE);
-        if (g.variants().size() > 1) {
-            drawButton(gg, switchX, switchY, 64, 13, "切换配方", inRect(mouseX, mouseY, switchX, switchY, 64, 13), true);
-        }
         Map<Item, Long> have = service.availableItems(minecraft);
         List<CraftGroup> groups = craftGroups(variant);
+        CraftGroup multiGroup = null;
+        for (CraftGroup grp : groups) {
+            if (grp.opts().size() > 1) {
+                multiGroup = grp;
+                break;
+            }
+        }
+        if (g.variants().size() > 1) {
+            drawButton(gg, switchX, switchY, 64, 13, "切换配方", inRect(mouseX, mouseY, switchX, switchY, 64, 13), true);
+        } else if (multiGroup != null) {
+            drawButton(gg, switchX, switchY, 64, 13, "切材料", inRect(mouseX, mouseY, switchX, switchY, 64, 13), true);
+        }
         int ix = infoX;
         int shown = 0;
         for (int i = 0; i < groups.size() && shown < 8; i++) {
@@ -685,9 +708,22 @@ public final class TerminalScreen extends Screen {
                 return true;
             }
             StorageService.RecipeGroup g = selectedGroup();
-            if (g != null && g.variants().size() > 1 && inRect(mx, my, switchX, switchY, 64, 13)) {
-                selectedVariant = (selectedVariant + 1) % g.variants().size();
-                return true;
+            boolean switchHit = inRect(mx, my, switchX, switchY, 64, 13)
+                    || (g != null && my >= gridY + 86 && my < gridY + 102 && mx >= infoX && mx < infoX + 84);
+            if (g != null && switchHit) {
+                if (g.variants().size() > 1) {
+                    selectedVariant = (selectedVariant + 1) % g.variants().size();
+                    return true;
+                }
+                if (variant != null) {
+                    List<CraftGroup> groups = craftGroups(variant);
+                    for (CraftGroup grp : groups) {
+                        if (grp.opts().size() > 1) {
+                            openIngredientEditor(grp.opts());
+                            return true;
+                        }
+                    }
+                }
             }
             if (variant != null && my >= gridY + 104 && my < gridY + 104 + CELL
                     && mx >= infoX && mx < infoX + 8 * CELL) {
@@ -734,7 +770,15 @@ public final class TerminalScreen extends Screen {
                 }
             } else {
                 List<StorageService.ItemEntry> list = service.filteredItems(query());
-                if (idx < list.size()) {
+                if (list.isEmpty() && !query().trim().isEmpty()) {
+                    List<StorageService.GlobalItem> olist = service.otherZoneItems(minecraft, query());
+                    if (idx < olist.size()) {
+                        StorageService.GlobalItem g = olist.get(idx);
+                        ZoneStore.Zone tz = ZoneStore.findById(g.primaryZoneId());
+                        int amount = shift ? 0 : (button == 1 ? 1 : g.icon().getMaxStackSize());
+                        service.queueTake(minecraft, tz, g.icon(), amount, shift);
+                    }
+                } else if (idx < list.size()) {
                     ItemStack ref = list.get(idx).icon();
                     if (shift) {
                         service.requestTake(minecraft, ref, ref.getMaxStackSize(), false);
@@ -884,12 +928,27 @@ public final class TerminalScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-        if (mouseX >= gridX && mouseX < gridX + gridW && mouseY >= gridY && mouseY < gridY + gridH) {
+        if (mouseX >= left && mouseX < left + panelW && mouseY >= top && mouseY < top + panelH) {
             String q = query();
-            boolean showCraft = craftTab && cfg.showCraftingTab;
-            int total = showCraft ? service.filteredRecipeGroups(q).size() : service.filteredItems(q).size();
+            boolean gview = globalView || service.activeZone() == null;
+            boolean showCraft = craftTab && cfg.showCraftingTab && !gview;
+            int total;
+            if (showCraft) {
+                total = service.filteredRecipeGroups(q).size();
+            } else if (gview) {
+                total = service.globalItems(minecraft, q).size();
+            } else {
+                List<StorageService.ItemEntry> list = service.filteredItems(q);
+                if (list.isEmpty() && !q.trim().isEmpty()) {
+                    total = service.otherZoneItems(minecraft, q).size();
+                } else {
+                    total = list.size();
+                }
+            }
             int maxScroll = Math.max(0, (total + cols - 1) / cols - rows);
-            scroll = Math.max(0, Math.min(maxScroll, scroll - (int) Math.signum(scrollY)));
+            // 滚轮一格至少滚动 1 行，长列表更快
+            int step = (int) Math.signum(scrollY);
+            scroll = Math.max(0, Math.min(maxScroll, scroll - step));
             return true;
         }
         return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
