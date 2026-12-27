@@ -42,6 +42,7 @@ public final class OmniTerminal implements ClientModInitializer {
             StorageService.get().tick(client);
         });
         jeiLoaded = FabricLoader.getInstance().isModLoaded("jei");
+        ZoneOverlay.register();
         OmniConfig.load();
         LOGGER.info("Omni Terminal client initialized");
     }

@@ -42,6 +42,8 @@ public final class OmniConfig {
     public boolean craftOutputToContainer = false;
     /** 容器点击后等待服务端确认的 tick 数（0-10），网络延迟高时可调大。 */
     public int settleTicks = 2;
+    /** 是否在世界内渲染每个分区的可交互范围线框（固定在分区锚点）。 */
+    public boolean showZoneRange = true;
     /** 合成页选择的合成数量（1-9999）。 */
     public int craftAmount = 1;
     /** false：数量按"合成次数"计；true：数量按"成品个数"计。 */

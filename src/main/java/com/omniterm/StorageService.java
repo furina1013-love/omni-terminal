@@ -102,6 +102,9 @@ public final class StorageService {
     private net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> lastDimension;
     private ItemStack pendingPickupRef = ItemStack.EMPTY;
     private final Deque<Runnable> pendingRequests = new ArrayDeque<>();
+    private ZoneStore.Zone activeZone;
+    private Runnable afterScanAction;
+    public record GlobalItem(ItemStack icon, Component name, long total, String zones, String primaryZoneId, String searchText) {}
 
     // 存入（背包 → 容器）
     private ItemStack depositRef;
@@ -210,8 +213,13 @@ public final class StorageService {
             origins.clear();
         }
         lastDimension = dim;
+        updateActiveZone(mc);
         if (mode == Mode.IDLE) {
-            if (!pendingRequests.isEmpty()) pendingRequests.poll().run();
+            if (!pendingRequests.isEmpty()) {
+                pendingRequests.poll().run();
+                return;
+            }
+            processQueue(mc);
             return;
         }
         if (session != null) session.tick();
@@ -236,6 +244,8 @@ public final class StorageService {
         craftPlan = null;
         pendingPickupRef = ItemStack.EMPTY;
         pendingRequests.clear();
+        activeZone = null;
+        afterScanAction = null;
         mode = Mode.IDLE;
         status = "就绪";
     }
@@ -255,6 +265,7 @@ public final class StorageService {
         craftPlan = null;
         pendingPickupRef = ItemStack.EMPTY;
         pendingRequests.clear();
+        afterScanAction = null;
         mode = Mode.IDLE;
         status = "已取消";
     }
@@ -264,6 +275,11 @@ public final class StorageService {
     /** 打开终端时调用：rescanOnOpen=false 且有缓存时直接复用缓存，不遍历容器。 */
     public void startScan(Minecraft mc) {
         if (mode != Mode.IDLE || mc.player == null || mc.level == null) return;
+        updateActiveZone(mc);
+        if (activeZone == null) {
+            status = "未在分区内：请站在分区入口（全局视图只读）";
+            return;
+        }
         quickShulker = FabricLoader.getInstance().isModLoaded("quickshulker");
         detectCraftingTable(mc);
         if (!OmniConfig.get().rescanOnOpen && !snapshots.isEmpty()) {
@@ -278,6 +294,11 @@ public final class StorageService {
     /** 强制重新遍历附近容器（"重新扫描"按钮）。 */
     public void forceRescan(Minecraft mc) {
         if (mode != Mode.IDLE || mc.player == null || mc.level == null) return;
+        updateActiveZone(mc);
+        if (activeZone == null) {
+            status = "未在分区内：请站在分区入口再扫描";
+            return;
+        }
         quickShulker = FabricLoader.getInstance().isModLoaded("quickshulker");
         beginScan(mc);
     }
@@ -420,7 +441,11 @@ public final class StorageService {
         mode = Mode.IDLE;
         status = "在线 " + snapshots.size() + " 个容器";
         rebuildItems();
+        syncZone(mc);
         rebuildRecipes(mc);
+        Runnable after = afterScanAction;
+        afterScanAction = null;
+        if (after != null) after.run();
     }
 
     private Snapshot snapshotFromMenu(Minecraft mc, ContainerSession s, AbstractContainerMenu menu) {
@@ -640,6 +665,7 @@ public final class StorageService {
         settling = false;
         settleTicks = 0;
         clicks.clear();
+        syncZone(mc);
         rebuildItems();
     }
 
@@ -1240,6 +1266,7 @@ public final class StorageService {
         settling = false;
         settleTicks = 0;
         clicks.clear();
+        syncZone(mc);
         rebuildItems();
     }
 
@@ -1264,6 +1291,152 @@ public final class StorageService {
             if (ItemStack.isSameItemSameComponents(o.ref(), ref)) return o.pos();
         }
         return null;
+    }
+
+    // ------------------------------------------------------------------ 分区
+
+    public ZoneStore.Zone activeZone() {
+        return activeZone;
+    }
+
+    /** 玩家进入/离开分区锚点范围时切换工作缓存（每个分区的容器快照各自保存）。 */
+    public void updateActiveZone(Minecraft mc) {
+        ZoneStore.Zone z = ZoneStore.activeAt(mc);
+        if (z == activeZone) return;
+        if (activeZone != null) {
+            activeZone.snapshots.clear();
+            activeZone.snapshots.putAll(snapshots);
+            ZoneStore.save(mc);
+        }
+        activeZone = z;
+        snapshots.clear();
+        items.clear();
+        recipes = new ArrayList<>();
+        recipeGroups = new ArrayList<>();
+        afterScanAction = null;
+        if (z != null) snapshots.putAll(z.snapshots);
+        rebuildItems();
+        if (z != null) {
+            detectCraftingTable(mc);
+            rebuildRecipes(mc);
+            if (mode == Mode.IDLE) {
+                status = "分区: " + z.name + (z.queue.isEmpty() ? "" : " · 队列 " + z.queue.size());
+            }
+        } else if (mode == Mode.IDLE) {
+            status = "未在分区内（全局视图只读）";
+        }
+    }
+
+    private void syncZone(Minecraft mc) {
+        if (activeZone == null) return;
+        activeZone.snapshots.clear();
+        activeZone.snapshots.putAll(snapshots);
+        activeZone.lastScan = System.currentTimeMillis();
+        ZoneStore.save(mc);
+    }
+
+    /** 把"从别的分区取物"加入队列：等玩家到达那个分区的入口后自动扫描并取出。 */
+    public void queueTake(Minecraft mc, ZoneStore.Zone zone, ItemStack ref, int amount, boolean all) {
+        if (zone == null || ref == null || ref.isEmpty()) return;
+        ItemStack copy = ref.copyWithCount(1);
+        zone.queue.add(new ZoneStore.QueuedTake(copy, Math.max(1, amount), all));
+        status = "已加入队列: " + copy.getHoverName().getString()
+                + (all ? " × 全部" : " × " + amount) + " → 前往「" + zone.name + "」自动取出";
+        ZoneStore.save(mc);
+    }
+
+    private void processQueue(Minecraft mc) {
+        if (activeZone == null || activeZone.queue.isEmpty() || mc.screen != null || mc.player == null) return;
+        if (mc.player.isShiftKeyDown()) return;
+        if (snapshots.isEmpty() && pendingScan.isEmpty()) {
+            // 该分区还没有缓存：先扫描一次，扫完后再继续队列
+            status = "为队列扫描分区「" + activeZone.name + "」...";
+            afterScanAction = () -> processQueueDirect(mc);
+            beginScan(mc);
+            return;
+        }
+        processQueueDirect(mc);
+    }
+
+    private void processQueueDirect(Minecraft mc) {
+        if (activeZone == null || activeZone.queue.isEmpty() || mode != Mode.IDLE) return;
+        ZoneStore.QueuedTake q = activeZone.queue.remove(0);
+        requestTake(mc, q.ref(), q.all() ? 0 : q.amount(), q.all());
+        ZoneStore.save(mc);
+    }
+
+    /** 所有分区缓存的聚合列表（全局视图用）。 */
+    public List<GlobalItem> globalItems(Minecraft mc, String query) {
+        String[] tokens = tokens(query);
+        List<ItemStack> icons = new ArrayList<>();
+        List<String> search = new ArrayList<>();
+        List<Map<String, Long>> byZone = new ArrayList<>();
+        List<Long> totals = new ArrayList<>();
+        String[] zoneNames = new String[0];
+        List<ZoneStore.Zone> zones = ZoneStore.zonesFor(mc);
+        for (ZoneStore.Zone z : zones) {
+            for (StorageService.Snapshot snap : z.snapshots.values()) {
+                for (ItemStack st : snap.slots()) {
+                    if (st.isEmpty()) continue;
+                    int idx = -1;
+                    for (int i = 0; i < icons.size(); i++) {
+                        if (ItemStack.isSameItemSameComponents(icons.get(i), st)) {
+                            idx = i;
+                            break;
+                        }
+                    }
+                    if (idx < 0) {
+                        icons.add(st.copyWithCount(1));
+                        search.add(searchTextFor(st));
+                        byZone.add(new LinkedHashMap<>());
+                        totals.add(0L);
+                        idx = icons.size() - 1;
+                    }
+                    byZone.get(idx).merge(z.id, (long) st.getCount(), Long::sum);
+                    totals.set(idx, totals.get(idx) + st.getCount());
+                }
+            }
+        }
+        List<GlobalItem> out = new ArrayList<>();
+        for (int i = 0; i < icons.size(); i++) {
+            if (!matches(tokens, search.get(i), "")) continue;
+            Map<String, Long> zmap = byZone.get(i);
+            String primary = null;
+            long best = -1;
+            List<Map.Entry<String, Long>> ents = new ArrayList<>(zmap.entrySet());
+            ents.sort((a, b) -> Long.compare(b.getValue(), a.getValue()));
+            StringBuilder sb = new StringBuilder();
+            for (Map.Entry<String, Long> e : ents) {
+                ZoneStore.Zone z = ZoneStore.findById(e.getKey());
+                if (z == null) continue;
+                if (primary == null) {
+                    primary = z.id;
+                    best = e.getValue();
+                }
+                if (sb.length() > 0) sb.append("、");
+                sb.append(z.name).append("(").append(e.getValue()).append(")");
+                if (sb.length() > 24) {
+                    sb.append("…");
+                    break;
+                }
+            }
+            if (primary == null) continue;
+            ItemStack icon = icons.get(i);
+            out.add(new GlobalItem(icon, icon.getHoverName(), totals.get(i), sb.toString(), primary, search.get(i)));
+        }
+        out.sort((a, b) -> a.name().getString().compareToIgnoreCase(b.name().getString()));
+        return out;
+    }
+
+    private static String searchTextFor(ItemStack st) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(st.getHoverName().getString().toLowerCase(Locale.ROOT)).append(' ');
+        sb.append(BuiltInRegistries.ITEM.getKey(st.getItem()).toString().toLowerCase(Locale.ROOT)).append(' ');
+        for (Holder<Enchantment> h : st.getEnchantments().keySet()) {
+            sb.append(h.value().description().getString().toLowerCase(Locale.ROOT)).append(' ');
+            h.unwrapKey().ifPresent(k -> sb.append(k.identifier().toString().toLowerCase(Locale.ROOT)).append(' '));
+        }
+        return sb.toString();
     }
 
     private static boolean shareChestTracker() {
