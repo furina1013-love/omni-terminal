@@ -239,6 +239,7 @@ public final class TerminalScreen extends Screen {
                                 e.icon().getTooltipLines(net.minecraft.world.item.Item.TooltipContext.of(minecraft.level),
                                         minecraft.player, net.minecraft.world.item.TooltipFlag.NORMAL));
                         lines.add(Component.literal("数量: " + e.total()));
+                        lines.addAll(countBreakdown(e.icon(), e.total()));
                         lines.add(Component.literal(e.zones()));
                         lines.add(Component.literal("点击加入取物队列（到达该分区入口自动取出）"));
                         gg.setTooltipForNextFrame(font, lines, java.util.Optional.empty(), mouseX, mouseY);
@@ -537,7 +538,29 @@ public final class TerminalScreen extends Screen {
         return ((long) v) + suffix;
     }
 
-    /** 物品悬浮提示：保留原版物品提示行，最后追加一行精确数量。 */
+    /** 把物品数量换算成"组"与"潜影盒"（按该物品最大堆叠数与潜影盒 27 格计算）。 */
+    private static java.util.List<Component> countBreakdown(ItemStack icon, long n) {
+        java.util.List<Component> out = new java.util.ArrayList<>();
+        long perStack = Math.max(1, icon.getMaxStackSize());
+        long fullStacks = n / perStack;
+        long rem = n % perStack;
+        if (fullStacks > 0) {
+            String stackLine = "= " + fullStacks + " 组" + (rem > 0 ? " + " + rem + " 个" : "")
+                    + (perStack != 64 ? "（每组 " + perStack + "）" : "");
+            out.add(Component.literal(stackLine));
+        }
+        if (fullStacks >= 27) {
+            long boxes = fullStacks / 27;
+            long restStacks = fullStacks % 27;
+            String boxLine = "≈ " + boxes + " 个潜影盒" + (restStacks > 0 ? " + " + restStacks + " 组" : "")
+                    + (rem > 0 ? " + " + rem + " 个" : "")
+                    + (perStack != 64 ? "（每盒 " + (27 * perStack) + " 个）" : "");
+            out.add(Component.literal(boxLine));
+        }
+        return out;
+    }
+
+    /** 物品悬浮提示：保留原版物品提示行，最后追加精确数量及换算（组 / 潜影盒）。 */
     private void tooltipWithCount(GuiGraphicsExtractor gg, ItemStack icon, long exact, int mouseX, int mouseY) {
         try {
             if (minecraft != null && minecraft.level != null) {
@@ -545,6 +568,7 @@ public final class TerminalScreen extends Screen {
                         icon.getTooltipLines(net.minecraft.world.item.Item.TooltipContext.of(minecraft.level),
                                 minecraft.player, net.minecraft.world.item.TooltipFlag.NORMAL));
                 lines.add(Component.literal("数量: " + exact));
+                lines.addAll(countBreakdown(icon, exact));
                 gg.setTooltipForNextFrame(font, lines, java.util.Optional.empty(), mouseX, mouseY);
                 return;
             }
