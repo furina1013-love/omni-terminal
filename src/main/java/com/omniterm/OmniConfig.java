@@ -52,6 +52,8 @@ public final class OmniConfig {
     public boolean showCraftableCount = true;
     /** 合成页"可做"过滤：开启后配方列表只显示材料足够的配方。 */
     public boolean craftableOnly = false;
+    /** 智能创建分区时的安全边距（格）：只圈选距离 <= (交互上限 - 边距) 的容器，保证位置稍微走动也不会够不到（0-3）。 */
+    public double zoneSafeMargin = 0.5;
     /** 合成材料变种偏好：key = 可替换材料组的物品 id 列表，value = 优先使用的物品 id 顺序。 */
     public Map<String, List<String>> craftPreferences = new LinkedHashMap<>();
     /** 合成时禁用的材料变种：key 同上，value = 禁用的物品 id 列表。 */
@@ -95,6 +97,7 @@ public final class OmniConfig {
         scanRadius = Math.max(0.0, Math.min(64.0, scanRadius));
         openTimeoutMs = Math.max(800, Math.min(5000, openTimeoutMs));
         settleTicks = Math.max(0, Math.min(10, settleTicks));
+        zoneSafeMargin = Math.max(0.0, Math.min(3.0, zoneSafeMargin));
         craftAmount = Math.max(1, Math.min(9999, craftAmount));
         if (craftPreferences == null) craftPreferences = new LinkedHashMap<>();
         if (craftDisabled == null) craftDisabled = new LinkedHashMap<>();

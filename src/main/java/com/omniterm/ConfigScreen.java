@@ -53,7 +53,7 @@ public final class ConfigScreen extends Screen {
         rows.add(new Row("扫描半径(0=跟随)", () -> String.valueOf((int) OmniConfig.get().scanRadius), false,
                 d -> { OmniConfig c = OmniConfig.get(); c.scanRadius = clamp((int) c.scanRadius + d, 0, 64); OmniConfig.save(); }));
         rows.add(new Row("打开超时(ms)", () -> String.valueOf(OmniConfig.get().openTimeoutMs), false,
-                d -> { OmniConfig c = OmniConfig.get(); c.openTimeoutMs = clamp(c.openTimeoutMs + d * 100, 200, 5000); OmniConfig.save(); }));
+                d -> { OmniConfig c = OmniConfig.get(); c.openTimeoutMs = clamp(c.openTimeoutMs + d * 100, 800, 5000); OmniConfig.save(); }));
         rows.add(new Row("点击结算(tick)", () -> String.valueOf(OmniConfig.get().settleTicks), false,
                 d -> { OmniConfig c = OmniConfig.get(); c.settleTicks = clamp(c.settleTicks + d, 0, 10); OmniConfig.save(); }));
         rows.add(new Row("只扫可交互的容器", () -> OmniConfig.get().respectInteractionRange ? "开" : "关", true,
@@ -70,6 +70,8 @@ public final class ConfigScreen extends Screen {
                 d -> { OmniConfig c = OmniConfig.get(); c.shareChestTrackerCache = !c.shareChestTrackerCache; OmniConfig.save(); }));
         rows.add(new Row("显示分区范围", () -> OmniConfig.get().showZoneRange ? "开" : "关", true,
                 d -> { OmniConfig c = OmniConfig.get(); c.showZoneRange = !c.showZoneRange; OmniConfig.save(); }));
+        rows.add(new Row("分区安全边距(格)", () -> String.format("%.1f", OmniConfig.get().zoneSafeMargin), false,
+                d -> { OmniConfig c = OmniConfig.get(); c.zoneSafeMargin = clamp((int) Math.round(c.zoneSafeMargin * 10) + d * 2, 0, 30) / 10.0; OmniConfig.save(); }));
         rows.add(new Row("只显示可做配方", () -> OmniConfig.get().craftableOnly ? "开" : "关", true,
                 d -> { OmniConfig c = OmniConfig.get(); c.craftableOnly = !c.craftableOnly; OmniConfig.save(); }));
         rows.add(new Row("显示可合成数量", () -> OmniConfig.get().showCraftableCount ? "开" : "关", true,

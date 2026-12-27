@@ -17,7 +17,13 @@ import java.util.Map;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.resources.RegistryOps;
+import net.minecraft.world.Container;
+import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.ChestType;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.Vec3;
 
@@ -36,6 +42,8 @@ public final class ZoneStore {
         /** 创建分区时的交互距离上限（眼到方块包围盒，来自 blockInteractionRange + 1.0）。 */
         public double reach = 5.5;
         public long lastScan = 0;
+        /** 智能圈选出来的容器位置（分区只扫描/管理这些容器；老分区可能为空，首次扫描时补齐）。 */
+        public final List<BlockPos> containers = new ArrayList<>();
         public final Map<BlockPos, StorageService.Snapshot> snapshots = new LinkedHashMap<>();
         /** 跨区取物队列（内存保存；到达该分区入口后自动执行）。 */
         public final List<QueuedTake> queue = new ArrayList<>();
@@ -130,9 +138,47 @@ public final class ZoneStore {
         z.y = pos.getY();
         z.z = pos.getZ();
         z.reach = mc.player.blockInteractionRange() + 1.0;
+        z.containers.addAll(reachableContainers(mc, mc.player.getEyePosition(), z.reach, OmniConfig.get().zoneSafeMargin));
         ZONES.add(z);
         save(mc);
         return z;
+    }
+
+    /** 按锚点眼高和已记录的距离上限重新智能圈选容器（"重圈"按钮）。 */
+    public static void reselectContainers(Minecraft mc, Zone z) {
+        if (mc.level == null) return;
+        Vec3 eye = new Vec3(z.x + 0.5, z.y + 1.62, z.z + 0.5);
+        z.containers.clear();
+        z.containers.addAll(reachableContainers(mc, eye, z.reach, OmniConfig.get().zoneSafeMargin));
+        z.snapshots.keySet().removeIf(p -> !z.containers.contains(p));
+        save(mc);
+    }
+
+    /**
+     * 与服务端 UseItemOn 校验完全一致的判定（AABB 到眼睛距离 < 交互上限），再减安全边距：
+     * 只圈选距离 <= reach - margin 的容器，保证站在锚点稍微挪动也还能打开。
+     */
+    public static List<BlockPos> reachableContainers(Minecraft mc, Vec3 eye, double reach, double margin) {
+        List<BlockPos> out = new ArrayList<>();
+        if (mc.level == null) return out;
+        double limit = Math.max(1.0, reach - Math.max(0.0, margin));
+        double limit2 = limit * limit;
+        BlockPos center = new BlockPos((int) Math.floor(eye.x), (int) Math.floor(eye.y), (int) Math.floor(eye.z));
+        int r = (int) Math.ceil(reach) + 1;
+        for (BlockPos p : BlockPos.betweenClosed(center.offset(-r, -r, -r), center.offset(r, r, r))) {
+            BlockPos pos = p.immutable();
+            if (!(mc.level.getBlockEntity(pos) instanceof Container container)) continue;
+            if (container.getContainerSize() <= 0) continue;
+            if (new AABB(pos).distanceToSqr(eye) >= limit2) continue;
+            BlockState state = mc.level.getBlockState(pos);
+            if (state.hasProperty(ChestBlock.TYPE) && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
+                Direction dir = ChestBlock.getConnectedDirection(state);
+                if (dir != null && pos.relative(dir).compareTo(pos) < 0) continue;
+            }
+            out.add(pos);
+        }
+        out.sort(java.util.Comparator.comparingDouble(p -> p.distSqr(center)));
+        return out;
     }
 
     public static void delete(Minecraft mc, Zone z) {
@@ -163,6 +209,18 @@ public final class ZoneStore {
                 z.z = o.has("z") ? o.get("z").getAsInt() : 0;
                 z.reach = o.has("reach") ? o.get("reach").getAsDouble() : 5.5;
                 z.lastScan = o.has("lastScan") ? o.get("lastScan").getAsLong() : 0;
+                JsonArray ca = o.getAsJsonArray("containers");
+                if (ca != null) {
+                    for (JsonElement ce : ca) {
+                        try {
+                            JsonArray a = ce.getAsJsonArray();
+                            if (a != null && a.size() == 3) {
+                                z.containers.add(new BlockPos(a.get(0).getAsInt(), a.get(1).getAsInt(), a.get(2).getAsInt()));
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
                 JsonObject snaps = o.getAsJsonObject("snapshots");
                 if (snaps != null && ops != null) {
                     for (Map.Entry<String, JsonElement> e : snaps.entrySet()) {
@@ -184,6 +242,11 @@ public final class ZoneStore {
                         } catch (Exception ignored) {
                         }
                     }
+                }
+                if (z.containers.isEmpty() && mc.level != null) {
+                    // 老版本分区没有容器列表：按锚点眼高与记录的距离补齐一次
+                    Vec3 eye = new Vec3(z.x + 0.5, z.y + 1.62, z.z + 0.5);
+                    z.containers.addAll(reachableContainers(mc, eye, z.reach, 0.0));
                 }
                 ZONES.add(z);
                 nextColor++;
@@ -232,6 +295,15 @@ public final class ZoneStore {
             o.addProperty("z", z.z);
             o.addProperty("reach", z.reach);
             o.addProperty("lastScan", z.lastScan);
+            JsonArray cArr = new JsonArray();
+            for (BlockPos p : z.containers) {
+                JsonArray a = new JsonArray();
+                a.add(p.getX());
+                a.add(p.getY());
+                a.add(p.getZ());
+                cArr.add(a);
+            }
+            o.add("containers", cArr);
             JsonObject snaps = new JsonObject();
             if (ops != null) {
                 for (Map.Entry<BlockPos, StorageService.Snapshot> e : z.snapshots.entrySet()) {

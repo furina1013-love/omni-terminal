@@ -339,12 +339,36 @@ public final class StorageService {
     }
 
     private void beginScan(Minecraft mc) {
+        Map<BlockPos, Snapshot> oldSnaps = new HashMap<>(snapshots);
         snapshots.clear();
         items.clear();
         recipes = new ArrayList<>();
         recipeGroups = new ArrayList<>();
         recipesDirty = false;
-        List<BlockPos> candidates = findContainers(mc);
+        List<BlockPos> candidates;
+        if (activeZone != null && !activeZone.containers.isEmpty()) {
+            // 分区只扫描智能圈选的容器；暂时够不到的容器保留旧缓存，不丢数据
+            candidates = new ArrayList<>();
+            LocalPlayer player = mc.player;
+            for (BlockPos pos : activeZone.containers) {
+                if (!(mc.level.getBlockEntity(pos) instanceof Container container) || container.getContainerSize() <= 0) continue;
+                if (!player.isWithinBlockInteractionRange(pos, 1.0)) {
+                    Snapshot prev = oldSnaps.get(pos);
+                    if (prev != null) snapshots.put(pos, prev);
+                    continue;
+                }
+                candidates.add(pos);
+            }
+            BlockPos origin = player.blockPosition();
+            candidates.sort(Comparator.comparingDouble(p -> origin.distSqr(p)));
+        } else {
+            candidates = findContainers(mc);
+            if (activeZone != null) {
+                activeZone.containers.clear();
+                activeZone.containers.addAll(candidates);
+                ZoneStore.requestSave(mc);
+            }
+        }
         pendingScan = new ArrayDeque<>();
         boolean share = shareChestTracker();
         for (BlockPos pos : candidates) {
