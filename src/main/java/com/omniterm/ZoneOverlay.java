@@ -68,7 +68,7 @@ final class ZoneOverlay {
     }
 
     private static void renderVertex(VertexConsumer vc, PoseStack.Pose pose, double x, double y, double z, int r, int g, int b) {
-        vc.addVertex(pose, (float) x, (float) y, (float) z).setColor(r, g, b, 230).setNormal(pose, 1.0f, 0.0f, 0.0f);
+        vc.addVertex(pose, (float) x, (float) y, (float) z).setColor(r, g, b, 230).setNormal(pose, 1.0f, 0.0f, 0.0f).setLineWidth(2.0f);
     }
 
     private static void renderHud(GuiGraphicsExtractor gg, DeltaTracker delta) {

@@ -276,10 +276,6 @@ public final class StorageService {
     public void startScan(Minecraft mc) {
         if (mode != Mode.IDLE || mc.player == null || mc.level == null) return;
         updateActiveZone(mc);
-        if (activeZone == null) {
-            status = "未在分区内：请站在分区入口（全局视图只读）";
-            return;
-        }
         quickShulker = FabricLoader.getInstance().isModLoaded("quickshulker");
         detectCraftingTable(mc);
         if (!OmniConfig.get().rescanOnOpen && !snapshots.isEmpty()) {
@@ -295,10 +291,6 @@ public final class StorageService {
     public void forceRescan(Minecraft mc) {
         if (mode != Mode.IDLE || mc.player == null || mc.level == null) return;
         updateActiveZone(mc);
-        if (activeZone == null) {
-            status = "未在分区内：请站在分区入口再扫描";
-            return;
-        }
         quickShulker = FabricLoader.getInstance().isModLoaded("quickshulker");
         beginScan(mc);
     }
@@ -1323,7 +1315,7 @@ public final class StorageService {
                 status = "分区: " + z.name + (z.queue.isEmpty() ? "" : " · 队列 " + z.queue.size());
             }
         } else if (mode == Mode.IDLE) {
-            status = "未在分区内（全局视图只读）";
+            status = "未在分区内（当前位置容器，可正常扫描/拿取）";
         }
     }
 
@@ -1365,56 +1357,38 @@ public final class StorageService {
         ZoneStore.save(mc);
     }
 
-    /** 所有分区缓存的聚合列表（全局视图用）。 */
+    /** 所有分区缓存 + 当前位置（未分区）容器的聚合列表（全局视图用）。 */
     public List<GlobalItem> globalItems(Minecraft mc, String query) {
         String[] tokens = tokens(query);
         List<ItemStack> icons = new ArrayList<>();
         List<String> search = new ArrayList<>();
         List<Map<String, Long>> byZone = new ArrayList<>();
         List<Long> totals = new ArrayList<>();
-        String[] zoneNames = new String[0];
+        Map<String, String> zoneNames = new LinkedHashMap<>();
         List<ZoneStore.Zone> zones = ZoneStore.zonesFor(mc);
         for (ZoneStore.Zone z : zones) {
-            for (StorageService.Snapshot snap : z.snapshots.values()) {
-                for (ItemStack st : snap.slots()) {
-                    if (st.isEmpty()) continue;
-                    int idx = -1;
-                    for (int i = 0; i < icons.size(); i++) {
-                        if (ItemStack.isSameItemSameComponents(icons.get(i), st)) {
-                            idx = i;
-                            break;
-                        }
-                    }
-                    if (idx < 0) {
-                        icons.add(st.copyWithCount(1));
-                        search.add(searchTextFor(st));
-                        byZone.add(new LinkedHashMap<>());
-                        totals.add(0L);
-                        idx = icons.size() - 1;
-                    }
-                    byZone.get(idx).merge(z.id, (long) st.getCount(), Long::sum);
-                    totals.set(idx, totals.get(idx) + st.getCount());
-                }
-            }
+            zoneNames.put(z.id, z.name);
+            boolean isActive = activeZone != null && activeZone.id.equals(z.id);
+            Map<BlockPos, Snapshot> snaps = isActive ? snapshots : z.snapshots;
+            accumulate(snaps, z.id, icons, search, byZone, totals);
+        }
+        if (activeZone == null && !snapshots.isEmpty()) {
+            zoneNames.put("current", "当前位置");
+            accumulate(snapshots, "current", icons, search, byZone, totals);
         }
         List<GlobalItem> out = new ArrayList<>();
         for (int i = 0; i < icons.size(); i++) {
             if (!matches(tokens, search.get(i), "")) continue;
             Map<String, Long> zmap = byZone.get(i);
-            String primary = null;
-            long best = -1;
             List<Map.Entry<String, Long>> ents = new ArrayList<>(zmap.entrySet());
             ents.sort((a, b) -> Long.compare(b.getValue(), a.getValue()));
+            String primary = null;
             StringBuilder sb = new StringBuilder();
             for (Map.Entry<String, Long> e : ents) {
-                ZoneStore.Zone z = ZoneStore.findById(e.getKey());
-                if (z == null) continue;
-                if (primary == null) {
-                    primary = z.id;
-                    best = e.getValue();
-                }
+                String zn = zoneNames.getOrDefault(e.getKey(), e.getKey());
+                if (primary == null) primary = e.getKey();
                 if (sb.length() > 0) sb.append("、");
-                sb.append(z.name).append("(").append(e.getValue()).append(")");
+                sb.append(zn).append("(").append(e.getValue()).append(")");
                 if (sb.length() > 24) {
                     sb.append("…");
                     break;
@@ -1426,6 +1400,32 @@ public final class StorageService {
         }
         out.sort((a, b) -> a.name().getString().compareToIgnoreCase(b.name().getString()));
         return out;
+    }
+
+    private static void accumulate(Map<BlockPos, Snapshot> snaps, String zoneId,
+                                   List<ItemStack> icons, List<String> search,
+                                   List<Map<String, Long>> byZone, List<Long> totals) {
+        for (Snapshot snap : snaps.values()) {
+            for (ItemStack st : snap.slots()) {
+                if (st.isEmpty()) continue;
+                int idx = -1;
+                for (int i = 0; i < icons.size(); i++) {
+                    if (ItemStack.isSameItemSameComponents(icons.get(i), st)) {
+                        idx = i;
+                        break;
+                    }
+                }
+                if (idx < 0) {
+                    icons.add(st.copyWithCount(1));
+                    search.add(searchTextFor(st));
+                    byZone.add(new LinkedHashMap<>());
+                    totals.add(0L);
+                    idx = icons.size() - 1;
+                }
+                byZone.get(idx).merge(zoneId, (long) st.getCount(), Long::sum);
+                totals.set(idx, totals.get(idx) + st.getCount());
+            }
+        }
     }
 
     private static String searchTextFor(ItemStack st) {

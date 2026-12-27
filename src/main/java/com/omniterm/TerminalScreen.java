@@ -544,9 +544,17 @@ public final class TerminalScreen extends Screen {
             if (gidx >= 0 && gidx < glist.size()) {
                 StorageService.GlobalItem g = glist.get(gidx);
                 ItemStack ref = g.icon();
-                ZoneStore.Zone tz = ZoneStore.findById(g.primaryZoneId());
-                int amount = shift ? 0 : (button == 1 ? 1 : ref.getMaxStackSize());
-                service.queueTake(minecraft, tz, ref, amount, shift);
+                if ("current".equals(g.primaryZoneId())) {
+                    if (shift) {
+                        service.requestTake(minecraft, ref, ref.getMaxStackSize(), false);
+                    } else {
+                        service.requestTakeToCursor(minecraft, ref, button == 1 ? 1 : ref.getMaxStackSize(), false);
+                    }
+                } else {
+                    ZoneStore.Zone tz = ZoneStore.findById(g.primaryZoneId());
+                    int amount = shift ? 0 : (button == 1 ? 1 : ref.getMaxStackSize());
+                    service.queueTake(minecraft, tz, ref, amount, shift);
+                }
             }
             return true;
         }
@@ -629,7 +637,7 @@ public final class TerminalScreen extends Screen {
                     StorageService.GlobalItem g = list.get(idx);
                     ItemStack ref = g.icon();
                     ZoneStore.Zone az = service.activeZone();
-                    if (az != null && az.id.equals(g.primaryZoneId())) {
+                    if ((az == null && "current".equals(g.primaryZoneId())) || (az != null && az.id.equals(g.primaryZoneId()))) {
                         if (shift) {
                             service.requestTake(minecraft, ref, ref.getMaxStackSize(), false);
                         } else {
