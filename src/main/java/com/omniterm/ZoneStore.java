@@ -25,7 +25,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.RegistryOps;
 import net.minecraft.world.Container;
+import net.minecraft.world.level.block.BarrelBlock;
 import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.ShulkerBoxBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.phys.AABB;
@@ -165,6 +167,12 @@ public final class ZoneStore {
         save(mc);
     }
 
+    /** 分区只收标准储物方块：箱子（含陷坑箱/铜箱）、木桶、潜影盒；熔炉/漏斗/酿造台等不算。 */
+    public static boolean isStorageBlock(BlockState state) {
+        var b = state.getBlock();
+        return b instanceof ChestBlock || b instanceof BarrelBlock || b instanceof ShulkerBoxBlock;
+    }
+
     private static boolean isSecondaryChest(Minecraft mc, BlockPos pos) {
         BlockState state = mc.level.getBlockState(pos);
         if (state.hasProperty(ChestBlock.TYPE) && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
@@ -202,6 +210,7 @@ public final class ZoneStore {
             BlockPos pos = p.immutable();
             if (used.contains(pos)) continue;
             if (!(mc.level.getBlockEntity(pos) instanceof Container c) || c.getContainerSize() <= 0) continue;
+            if (!isStorageBlock(mc.level.getBlockState(pos))) continue;
             if (isSecondaryChest(mc, pos)) continue;
             all.add(pos);
         }
@@ -234,6 +243,7 @@ public final class ZoneStore {
         int nameIdx = zonesFor(mc).size() + 1;
         int ext = (int) Math.ceil(limit) + 1;
         for (List<BlockPos> cl : clusters) {
+            if (cl.size() < 2) continue; // 孤立的单个容器不自动成区，避免出现多余分区
             List<BlockPos> remaining = new ArrayList<>(cl);
             int guard = 0;
             while (!remaining.isEmpty() && guard++ < 64) {
@@ -324,8 +334,9 @@ public final class ZoneStore {
             BlockPos pos = p.immutable();
             if (!(mc.level.getBlockEntity(pos) instanceof Container container)) continue;
             if (container.getContainerSize() <= 0) continue;
-            if (new AABB(pos).distanceToSqr(eye) >= limit2) continue;
             BlockState state = mc.level.getBlockState(pos);
+            if (!isStorageBlock(state)) continue;
+            if (new AABB(pos).distanceToSqr(eye) >= limit2) continue;
             if (state.hasProperty(ChestBlock.TYPE) && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
                 Direction dir = ChestBlock.getConnectedDirection(state);
                 if (dir != null && pos.relative(dir).compareTo(pos) < 0) continue;
