@@ -99,6 +99,12 @@ final class ZoneOverlay {
                 line(vc, pose, cx - 0.3, ay + 0.02, cz, cx + 0.3, ay + 0.02, cz, 255, 255, 220, 3.0f);
                 line(vc, pose, cx, ay + 0.02, cz - 0.3, cx, ay + 0.02, cz + 0.3, 255, 255, 220, 3.0f);
             }
+            // 容器视图选中 / 悬停的容器高亮（白色）
+            BlockPos hl = StorageService.get().selectedContainer();
+            if (hl == null) hl = StorageService.get().hoveredContainer();
+            if (hl != null && mc.level != null) {
+                drawBox(vc, pose, hl, cam, 255, 255, 255, 4.0f);
+            }
             // 终端里搜索时，在世界内高亮包含匹配物品的容器
             if (mc.screen instanceof TerminalScreen) {
                 String q = TerminalScreen.currentQuery();

@@ -54,6 +54,12 @@ public final class OmniConfig {
     public boolean craftableOnly = false;
     /** 列表排序：0=名称，1=数量从多到少，2=数量从少到多。 */
     public int sortMode = 0;
+    /** 收藏物品（key = 物品id|组件串），置顶显示。 */
+    public java.util.List<String> favorites = new java.util.ArrayList<>();
+    /** 收藏的合成配方（产物物品 id），置顶显示。 */
+    public java.util.List<String> favoriteRecipes = new java.util.ArrayList<>();
+    /** 搜索历史（最多 8 条）。 */
+    public java.util.List<String> searchHistory = new java.util.ArrayList<>();
     /** 智能创建分区时的安全边距（格）：只圈选距离 <= (交互上限 - 边距) 的容器，保证位置稍微走动也不会够不到（0-3）。 */
     public double zoneSafeMargin = 0.5;
     /** 分区自定范围上限（格，0 = 自动使用交互距离上限 blockInteractionRange + 1.0）；大于 0 时取 min(自定义, 交互上限)，可以更小。 */
@@ -105,6 +111,9 @@ public final class OmniConfig {
         zoneSafeMargin = Math.max(0.0, Math.min(3.0, zoneSafeMargin));
         zoneCustomReach = Math.max(0.0, Math.min(10.0, zoneCustomReach));
         craftAmount = Math.max(1, Math.min(9999, craftAmount));
+        if (favorites == null) favorites = new java.util.ArrayList<>();
+        if (favoriteRecipes == null) favoriteRecipes = new java.util.ArrayList<>();
+        if (searchHistory == null) searchHistory = new java.util.ArrayList<>();
         if (craftPreferences == null) craftPreferences = new LinkedHashMap<>();
         if (craftDisabled == null) craftDisabled = new LinkedHashMap<>();
     }

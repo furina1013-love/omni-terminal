@@ -12,6 +12,7 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.Item;
@@ -90,6 +91,13 @@ public final class TerminalScreen extends Screen {
     private int craftOnlyY;
     private int sortBtnX;
     private int sortBtnY;
+    private boolean containerTab;
+    private int containerTabX;
+    private int histBtnX;
+    private int histBtnY;
+    private int takeSelX;
+    private int takeSelY;
+    private final java.util.Set<String> selectedKeys = new java.util.LinkedHashSet<>();
 
     public static String currentQuery() {
         return lastQuery;
@@ -151,6 +159,13 @@ public final class TerminalScreen extends Screen {
         craftOnlyY = tabY;
         sortBtnX = infoX + 70;
         sortBtnY = gridY + 8;
+        containerTabX = infoX + 92;
+        craftOnlyX = infoX;
+        craftOnlyY = gridY + 152;
+        histBtnX = infoX + 80;
+        histBtnY = refreshY;
+        takeSelX = infoX;
+        takeSelY = gridY + 182;
         zoneBtnX = infoX;
         zoneBtnY = top + 6;
         manageBtnX = infoX + 76;
@@ -191,18 +206,16 @@ public final class TerminalScreen extends Screen {
     public void extractRenderState(GuiGraphicsExtractor gg, int mouseX, int mouseY, float delta) {
         lastMouseX = mouseX;
         lastMouseY = mouseY;
+        service.setHoveredContainer(null);
         gg.fill(left, top, left + panelW, top + panelH, 0xF012161C);
         gg.outline(left, top, panelW, panelH, 0xFF3E7CB8);
         gg.text(font, Component.literal("OMNI TERMINAL · 全息终端"), gridX, top + 8, 0xFF8FD3FF);
 
         ZoneStore.Zone az = service.activeZone();
         boolean global = globalView || az == null;
-        drawTab(gg, tabItemsX, tabY, "物品", !craftTab);
+        drawTab(gg, tabItemsX, tabY, "物品", !craftTab && !containerTab);
         if (cfg.showCraftingTab) drawTab(gg, tabCraftX, tabY, "合成", craftTab && !global);
-        if (cfg.showCraftingTab && craftTab && !global) {
-            drawButton(gg, craftOnlyX, craftOnlyY, 56, 14, cfg.craftableOnly ? "可做:开" : "可做:关",
-                    inRect(mouseX, mouseY, craftOnlyX, craftOnlyY, 56, 14), true);
-        }
+        drawTab(gg, containerTabX, tabY, "容器", containerTab && !global && !craftTab);
         drawButton(gg, zoneBtnX, zoneBtnY, 72, 14, az == null ? "全局视图" : (global ? "视图:全局" : "视图:当前区"),
                 inRect(mouseX, mouseY, zoneBtnX, zoneBtnY, 72, 14), az != null);
         drawButton(gg, manageBtnX, manageBtnY, 72, 14, "分区管理",
@@ -213,17 +226,26 @@ public final class TerminalScreen extends Screen {
 
         String q = query();
         boolean showCraft = craftTab && cfg.showCraftingTab && !global;
-        List<StorageService.ItemEntry> itemList = (showCraft || global) ? List.of() : service.filteredItems(q);
+        boolean showContainers = containerTab && !global && !showCraft;
+        List<StorageService.ItemEntry> itemList = (showCraft || global || showContainers) ? List.of() : service.filteredItems(q);
         List<StorageService.GlobalItem> globalList = (global && !showCraft) ? service.globalItems(minecraft, q) : List.of();
         List<StorageService.GlobalItem> otherList = List.of();
-        if (!showCraft && !global && itemList.isEmpty() && !q.trim().isEmpty()) {
+        if (!showCraft && !global && !showContainers && itemList.isEmpty() && !q.trim().isEmpty()) {
             // 当前分区搜不到：列出其它分区里的匹配物品，点击加入队列并指引前往
             otherList = service.otherZoneItems(minecraft, q);
         }
         List<StorageService.RecipeGroup> groupList = showCraft ? service.filteredRecipeGroups(q) : List.of();
-        int total = showCraft ? groupList.size() : (global ? globalList.size() : (global ? 0 : (itemList.isEmpty() ? otherList.size() : itemList.size())));
-        if (!showCraft && !global && !itemList.isEmpty()) total = itemList.size();
+        BlockPos selContainer = service.selectedContainer();
+        List<StorageService.ContainerEntry> containerList = (showContainers && selContainer == null) ? service.zoneContainers(minecraft) : List.of();
+        List<ItemStack> containerItems = (showContainers && selContainer != null) ? service.containerContents(selContainer) : List.of();
+        int total;
+        if (showCraft) total = groupList.size();
+        else if (showContainers) total = selContainer == null ? containerList.size() : containerItems.size();
+        else if (global) total = globalList.size();
+        else total = itemList.isEmpty() ? otherList.size() : itemList.size();
         final List<StorageService.GlobalItem> shownOther = otherList;
+        final List<StorageService.ContainerEntry> shownContainers = containerList;
+        final List<ItemStack> shownContainerItems = containerItems;
         int totalRows = Math.max(1, (total + cols - 1) / cols);
         int maxScroll = Math.max(0, totalRows - rows);
         if (scroll > maxScroll) scroll = maxScroll;
@@ -251,7 +273,27 @@ public final class TerminalScreen extends Screen {
                     if (!any) gg.fill(x, y, x + CELL, y + CELL, 0x90000000);
                 }
                 if (selectedRecipeItem == g.result().getItem()) gg.outline(x, y, CELL, CELL, 0xFFFFD36E);
+                if (service.isRecipeFavorite(g.result())) gg.text(font, "★", x + 1, y + 1, 0xFFFFD36E, true);
                 if (hover) gg.setTooltipForNextFrame(font, g.result(), mouseX, mouseY);
+            } else if (showContainers) {
+                if (selContainer == null) {
+                    StorageService.ContainerEntry ce = shownContainers.get(idx);
+                    if (!ce.icon().isEmpty()) gg.item(ce.icon(), x + 1, y + 1);
+                    String c = countText(ce.itemCount());
+                    drawCount(gg, c, x, y);
+                    if (hover) {
+                        service.setHoveredContainer(ce.pos());
+                        gg.setTooltipForNextFrame(Component.literal(ce.label() + "\n位置: " + ce.pos().getX() + ", "
+                                + ce.pos().getY() + ", " + ce.pos().getZ() + " · " + (int) ce.dist() + " 格\n"
+                                + "物品 " + ce.itemCount() + " 个 / " + ce.slots() + " 格\n点击查看内容并在世界内高亮"), mouseX, mouseY);
+                    }
+                } else {
+                    ItemStack st = shownContainerItems.get(idx);
+                    gg.item(st, x + 1, y + 1);
+                    String c = countText(st.getCount());
+                    drawCount(gg, c, x, y);
+                    if (hover) tooltipWithCount(gg, st, st.getCount(), mouseX, mouseY);
+                }
             } else if (global || !shownOther.isEmpty()) {
                 boolean gviewRow = global;
                 StorageService.GlobalItem e = (gviewRow ? globalList : shownOther).get(idx);
@@ -261,6 +303,8 @@ public final class TerminalScreen extends Screen {
                     int zc = pz != null ? pz.color : 0x4A90D9;
                     gg.outline(x, y, CELL, CELL, 0xFF000000 | zc);
                 }
+                if (service.isFavorite(e.icon())) gg.text(font, "★", x + 1, y + 1, 0xFFFFD36E, true);
+                if (selectedKeys.contains(StorageService.favKey(e.icon()))) gg.outline(x, y, CELL, CELL, 0xFF6FE0FF);
                 String c = countText(e.total());
                 drawCount(gg, c, x, y);
                 if (hover) {
@@ -282,6 +326,8 @@ public final class TerminalScreen extends Screen {
             } else {
                 StorageService.ItemEntry e = itemList.get(idx);
                 gg.item(e.icon(), x + 1, y + 1);
+                if (service.isFavorite(e.icon())) gg.text(font, "★", x + 1, y + 1, 0xFFFFD36E, true);
+                if (selectedKeys.contains(StorageService.favKey(e.icon()))) gg.outline(x, y, CELL, CELL, 0xFF6FE0FF);
                 String c = countText(e.total());
                 drawCount(gg, c, x, y);
                 if (hover) tooltipWithCount(gg, e.icon(), e.total(), mouseX, mouseY);
@@ -319,7 +365,21 @@ public final class TerminalScreen extends Screen {
             gg.text(font, Component.literal(trim("可再存: " + space[1] + " 个", INFO_W)), infoX, gridY + 166, 0xFF9CDCFE);
         }
 
-        if (global) {
+        if (showContainers) {
+            if (selContainer == null) {
+                gg.text(font, Component.literal("容器列表"), infoX, gridY + 76, 0xFF9CDCFE);
+                gg.text(font, Component.literal("点击容器查看内容"), infoX, gridY + 88, 0xFFB0B8C4);
+                gg.text(font, Component.literal("并高亮它的位置"), infoX, gridY + 100, 0xFFB0B8C4);
+            } else {
+                gg.text(font, Component.literal("容器内容"), infoX, gridY + 76, 0xFF9CDCFE);
+                gg.text(font, Component.literal("(" + selContainer.getX() + "," + selContainer.getY() + ","
+                        + selContainer.getZ() + ")"), infoX, gridY + 88, 0xFFB0B8C4);
+                gg.text(font, Component.literal("左键 拿到鼠标"), infoX, gridY + 106, 0xFFB0B8C4);
+                gg.text(font, Component.literal("Shift 整组进背包"), infoX, gridY + 118, 0xFFB0B8C4);
+                drawButton(gg, infoX, gridY + 136, 96, 14, "返回容器列表",
+                        inRect(mouseX, mouseY, infoX, gridY + 136, 96, 14), true);
+            }
+        } else if (global) {
             gg.text(font, Component.literal(az == null ? "未在分区内" : "全局视图（只读）"), infoX, gridY + 76, 0xFF9CDCFE);
             gg.text(font, Component.literal("点击物品加入队列"), infoX, gridY + 88, 0xFFB0B8C4);
             gg.text(font, Component.literal("到该分区入口自动取出"), infoX, gridY + 100, 0xFFB0B8C4);
@@ -329,6 +389,11 @@ public final class TerminalScreen extends Screen {
         }
         boolean hoverRefresh = inRect(mouseX, mouseY, refreshX, refreshY, 76, 14);
         drawButton(gg, refreshX, refreshY, 76, 14, "重新扫描", hoverRefresh, true);
+        drawButton(gg, histBtnX, histBtnY, 68, 14, "记录", inRect(mouseX, mouseY, histBtnX, histBtnY, 68, 14), true);
+        if (!selectedKeys.isEmpty() && !showCraft && !showContainers) {
+            drawButton(gg, takeSelX, takeSelY, 96, 14, "拿取所选(" + selectedKeys.size() + ")",
+                    inRect(mouseX, mouseY, takeSelX, takeSelY, 96, 14), true);
+        }
 
         if (cfg.showInventory && minecraft != null && minecraft.player != null) {
             var inv = minecraft.player.getInventory();
@@ -343,7 +408,7 @@ public final class TerminalScreen extends Screen {
         }
 
         String help = showCraft
-                ? "合成: 点配方选择 · 切换配方/切材料 · 点材料图标设变种 | 合成一次 / 合成全部"
+                ? "合成: 点配方选择 · 中键收藏 · 切换配方/切材料 · 点材料图标设变种"
                 : (global
                 ? "全局视图: 左键 加入队列 · 右键 1 个 · Shift 全部 → 到达该分区入口自动取出"
                 : "物品: 左键 拿到鼠标 · 右键 1 个 · Shift 全部进背包 | 背包: 点击拾取/放下 · Shift 存入这一组");
@@ -465,10 +530,19 @@ public final class TerminalScreen extends Screen {
             line++;
         }
         OmniConfig cc = OmniConfig.get();
+        drawButton(gg, craftOnlyX, craftOnlyY, 52, 13, cc.craftableOnly ? "可做:开" : "可做:关",
+                inRect(mouseX, mouseY, craftOnlyX, craftOnlyY, 52, 13), true);
         if (cc.showCraftableCount) {
             int maxCraft = service.maxCraftable(minecraft, variant);
-            gg.text(font, Component.literal(trim("可合成 " + maxCraft + " 次", INFO_W)), infoX, showCraftableY + 2,
+            gg.text(font, Component.literal(trim("可合成 " + maxCraft + " 次", 94)), infoX + 56, showCraftableY + 2,
                     maxCraft > 0 ? 0xFF7FD17F : 0xFFD17F7F);
+        }
+        if (!variant.craftable()) {
+            // 缺料提示：差多少、其它分区哪里有
+            String hint = missingHint(variant, have, groups);
+            if (!hint.isEmpty()) {
+                gg.text(font, Component.literal(trim(hint, INFO_W)), infoX, gridY + 218, 0xFFE6C07B);
+            }
         }
         gg.text(font, Component.literal("数量"), infoX, craftQtyY + 3, 0xFFB0B8C4);
         drawButton(gg, craftQtyMinusX, craftQtyY, 14, 14, "-", inRect(mouseX, mouseY, craftQtyMinusX, craftQtyY, 14, 14), true);
@@ -483,6 +557,28 @@ public final class TerminalScreen extends Screen {
         boolean toContainer = cc.craftOutputToContainer;
         drawButton(gg, outputX, outputY, 130, 14, toContainer ? "成品 → 容器" : "成品 → 背包",
                 inRect(mouseX, mouseY, outputX, outputY, 130, 14), true);
+    }
+
+    /** 合成缺料提示：差几个 + 其它分区哪里有多少。 */
+    private String missingHint(StorageService.RecipeEntry variant, Map<Item, Long> have, List<CraftGroup> groups) {
+        for (CraftGroup grp : groups) {
+            List<Holder<Item>> ord = CraftPrefs.ordered(grp.opts());
+            long hv = 0;
+            for (Holder<Item> h : ord) hv += have.getOrDefault(h.value(), 0L);
+            if (hv >= grp.need()) continue;
+            long missing = grp.need() - hv;
+            String name = ord.isEmpty() ? "材料(全部禁用)" : new ItemStack(ord.get(0).value()).getHoverName().getString();
+            StringBuilder sb = new StringBuilder("缺 " + missing + " 个 " + name);
+            for (Holder<Item> h : grp.opts()) {
+                String where = service.whereInOtherZones(minecraft, h.value());
+                if (!where.isEmpty()) {
+                    sb.append("（").append(where).append("）");
+                    break;
+                }
+            }
+            return sb.toString();
+        }
+        return "";
     }
 
     private static boolean sameOptions(List<Holder<Item>> a, List<Holder<Item>> b) {
@@ -639,11 +735,22 @@ public final class TerminalScreen extends Screen {
 
         if (inRect(mx, my, tabItemsX, tabY, 42, 14)) {
             craftTab = false;
+            containerTab = false;
             scroll = 0;
             return true;
         }
         if (cfg.showCraftingTab && inRect(mx, my, tabCraftX, tabY, 42, 14)) {
             craftTab = true;
+            containerTab = false;
+            scroll = 0;
+            return true;
+        }
+        if (inRect(mx, my, containerTabX, tabY, 42, 14)) {
+            if (containerTab && service.selectedContainer() != null) {
+                service.selectContainer(null);
+            }
+            containerTab = true;
+            craftTab = false;
             scroll = 0;
             return true;
         }
@@ -668,6 +775,30 @@ public final class TerminalScreen extends Screen {
         if (inRect(mx, my, manageBtnX, manageBtnY, 72, 14)) {
             openingChild = true;
             minecraft.setScreen(new ZoneScreen(this));
+            return true;
+        }
+        if (inRect(mx, my, histBtnX, histBtnY, 68, 14)) {
+            openingChild = true;
+            minecraft.setScreen(new HistoryScreen(this));
+            return true;
+        }
+        if (!selectedKeys.isEmpty() && inRect(mx, my, takeSelX, takeSelY, 96, 14)) {
+            List<String> keys = new ArrayList<>(selectedKeys);
+            selectedKeys.clear();
+            for (String key : keys) {
+                for (StorageService.ItemEntry e : service.filteredItems("")) {
+                    if (StorageService.favKey(e.icon()).equals(key)) {
+                        ItemStack ref = e.icon().copy();
+                        pendingActions.add(() -> service.requestTake(minecraft, ref, ref.getMaxStackSize(), false));
+                        break;
+                    }
+                }
+            }
+            return true;
+        }
+        if (service.selectedContainer() != null && inRect(mx, my, infoX, gridY + 136, 96, 14)) {
+            service.selectContainer(null);
+            scroll = 0;
             return true;
         }
         if (inRect(mx, my, refreshX, refreshY, 76, 14)) {
@@ -770,17 +901,54 @@ public final class TerminalScreen extends Screen {
             dragShift = shift;
             lastDragKey = -1;
             boolean gview = globalView || service.activeZone() == null;
+            boolean ctrl = event.hasControlDown();
+            boolean showContainers = containerTab && !gview && !(craftTab && cfg.showCraftingTab);
+            if (showContainers) {
+                if (service.selectedContainer() == null) {
+                    List<StorageService.ContainerEntry> clist = service.zoneContainers(minecraft);
+                    if (idx < clist.size()) {
+                        service.selectContainer(clist.get(idx).pos());
+                        scroll = 0;
+                    }
+                } else {
+                    List<ItemStack> citems = service.containerContents(service.selectedContainer());
+                    if (idx < citems.size()) {
+                        ItemStack ref = citems.get(idx).copy();
+                        if (button == 2) {
+                            service.toggleFavorite(ref);
+                        } else if (shift) {
+                            service.requestTakeFrom(minecraft, service.selectedContainer(), ref, ref.getMaxStackSize(), false);
+                        } else {
+                            service.requestTakeFrom(minecraft, service.selectedContainer(), ref, button == 1 ? 1 : ref.getMaxStackSize(), false);
+                        }
+                    }
+                }
+                return true;
+            }
             if (craftTab && cfg.showCraftingTab && !gview) {
                 List<StorageService.RecipeGroup> list = service.filteredRecipeGroups(query());
                 if (idx < list.size()) {
-                    selectedRecipeItem = list.get(idx).result().getItem();
-                    selectedVariant = 0;
+                    if (button == 2) {
+                        service.toggleRecipeFavorite(list.get(idx).result());
+                    } else {
+                        selectedRecipeItem = list.get(idx).result().getItem();
+                        selectedVariant = 0;
+                    }
                 }
             } else if (gview) {
                 List<StorageService.GlobalItem> list = service.globalItems(minecraft, query());
                 if (idx < list.size()) {
                     StorageService.GlobalItem g = list.get(idx);
                     ItemStack ref = g.icon();
+                    if (button == 2) {
+                        service.toggleFavorite(ref);
+                        return true;
+                    }
+                    if (ctrl) {
+                        String key = StorageService.favKey(ref);
+                        if (!selectedKeys.remove(key)) selectedKeys.add(key);
+                        return true;
+                    }
                     ZoneStore.Zone az = service.activeZone();
                     if ((az == null && "current".equals(g.primaryZoneId())) || (az != null && az.id.equals(g.primaryZoneId()))) {
                         if (shift) {
@@ -806,6 +974,15 @@ public final class TerminalScreen extends Screen {
                     }
                 } else if (idx < list.size()) {
                     ItemStack ref = list.get(idx).icon();
+                    if (button == 2) {
+                        service.toggleFavorite(ref);
+                        return true;
+                    }
+                    if (ctrl) {
+                        String key = StorageService.favKey(ref);
+                        if (!selectedKeys.remove(key)) selectedKeys.add(key);
+                        return true;
+                    }
                     if (shift) {
                         service.requestTake(minecraft, ref, ref.getMaxStackSize(), false);
                     } else {
@@ -958,8 +1135,13 @@ public final class TerminalScreen extends Screen {
             String q = query();
             boolean gview = globalView || service.activeZone() == null;
             boolean showCraft = craftTab && cfg.showCraftingTab && !gview;
+            boolean showContainers = containerTab && !gview && !showCraft;
             int total;
-            if (showCraft) {
+            if (showContainers) {
+                total = service.selectedContainer() == null
+                        ? service.zoneContainers(minecraft).size()
+                        : service.containerContents(service.selectedContainer()).size();
+            } else if (showCraft) {
                 total = service.filteredRecipeGroups(q).size();
             } else if (gview) {
                 total = service.globalItems(minecraft, q).size();
@@ -987,10 +1169,44 @@ public final class TerminalScreen extends Screen {
         super.mouseMoved(x, y);
     }
 
+    private int historyIndex = -1;
+
+    private void pushSearchHistory(String q) {
+        if (q == null || q.trim().isEmpty()) return;
+        java.util.List<String> hist = OmniConfig.get().searchHistory;
+        hist.remove(q);
+        hist.add(0, q);
+        while (hist.size() > 8) hist.remove(hist.size() - 1);
+        OmniConfig.save();
+        historyIndex = -1;
+    }
+
+    private void cycleSearchHistory(int dir) {
+        java.util.List<String> hist = OmniConfig.get().searchHistory;
+        if (hist.isEmpty()) return;
+        historyIndex = Math.max(-1, Math.min(hist.size() - 1, historyIndex + dir));
+        if (historyIndex < 0) {
+            if (searchBox != null) searchBox.setValue("");
+        } else if (searchBox != null) {
+            searchBox.setValue(hist.get(historyIndex));
+        }
+    }
+
     @Override
     public boolean keyPressed(KeyEvent event) {
+        if (searchBox != null && searchBox.isFocused()) {
+            if (event.key() == GLFW.GLFW_KEY_UP) {
+                cycleSearchHistory(1);
+                return true;
+            }
+            if (event.key() == GLFW.GLFW_KEY_DOWN) {
+                cycleSearchHistory(-1);
+                return true;
+            }
+        }
         if (event.key() == GLFW.GLFW_KEY_ENTER || event.key() == GLFW.GLFW_KEY_KP_ENTER) {
             if (searchBox != null && searchBox.isFocused()) {
+                pushSearchHistory(searchBox.getValue());
                 setFocused(null);
                 return true;
             }

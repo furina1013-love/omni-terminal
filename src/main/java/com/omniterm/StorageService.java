@@ -107,6 +107,8 @@ public final class StorageService {
     private ZoneStore.Zone activeZone;
     private Runnable afterScanAction;
     public record GlobalItem(ItemStack icon, Component name, long total, String zones, String primaryZoneId, String searchText) {}
+    public record ContainerEntry(BlockPos pos, String label, ItemStack icon, int itemCount, int slots, double dist) {}
+    public record LogEntry(long time, String kind, ItemStack ref, long count, BlockPos pos) {}
 
     // 存入（背包 → 容器）
     private ItemStack depositRef;
@@ -139,6 +141,10 @@ public final class StorageService {
     private boolean craftCollectStarted;
     private boolean craftReplaced;
     private ZoneStore.QueuedTake queueRetry;
+    private BlockPos selectedContainer;
+    private BlockPos hoveredContainer;
+    private final List<LogEntry> opLog = new ArrayList<>();
+    private final List<LogEntry> lastDepositEntries = new ArrayList<>();
     private String matchCacheQuery;
     private Set<BlockPos> matchCacheSet = Set.of();
     private long matchCacheAt;
@@ -165,17 +171,53 @@ public final class StorageService {
         String[] tokens = tokens(query);
         List<ItemEntry> out = new ArrayList<>();
         for (ItemEntry e : items) {
-            if (matches(tokens, e.searchText(), "")) out.add(e);
+            if (matchesQuery(tokens, e.searchText(), e.total(), true)) out.add(e);
         }
-        int mode = OmniConfig.get().sortMode;
-        if (mode == 1) {
-            out.sort((a, b) -> Long.compare(b.total(), a.total()));
-        } else if (mode == 2) {
-            out.sort((a, b) -> Long.compare(a.total(), b.total()));
-        } else {
-            out.sort((a, b) -> a.name().getString().compareToIgnoreCase(b.name().getString()));
-        }
+        sortEntries(out, ItemEntry::icon, ItemEntry::total, ItemEntry::name);
         return out;
+    }
+
+    private <T> void sortEntries(List<T> out, java.util.function.Function<T, ItemStack> icon,
+                                 java.util.function.ToLongFunction<T> total,
+                                 java.util.function.Function<T, Component> name) {
+        int mode = OmniConfig.get().sortMode;
+        out.sort((a, b) -> {
+            boolean fa = isFavorite(icon.apply(a));
+            boolean fb = isFavorite(icon.apply(b));
+            if (fa != fb) return fa ? -1 : 1;
+            if (mode == 1) return Long.compare(total.applyAsLong(b), total.applyAsLong(a));
+            if (mode == 2) return Long.compare(total.applyAsLong(a), total.applyAsLong(b));
+            return name.apply(a).getString().compareToIgnoreCase(name.apply(b).getString());
+        });
+    }
+
+    public static String favKey(ItemStack st) {
+        return BuiltInRegistries.ITEM.getKey(st.getItem()) + "|" + st.getComponentsPatch();
+    }
+
+    public boolean isFavorite(ItemStack st) {
+        return st != null && !st.isEmpty() && OmniConfig.get().favorites.contains(favKey(st));
+    }
+
+    public void toggleFavorite(ItemStack st) {
+        if (st == null || st.isEmpty()) return;
+        String k = favKey(st);
+        java.util.List<String> list = OmniConfig.get().favorites;
+        if (!list.remove(k)) list.add(k);
+        OmniConfig.save();
+    }
+
+    public boolean isRecipeFavorite(ItemStack result) {
+        return result != null && !result.isEmpty()
+                && OmniConfig.get().favoriteRecipes.contains(BuiltInRegistries.ITEM.getKey(result.getItem()).toString());
+    }
+
+    public void toggleRecipeFavorite(ItemStack result) {
+        if (result == null || result.isEmpty()) return;
+        String id = BuiltInRegistries.ITEM.getKey(result.getItem()).toString();
+        java.util.List<String> list = OmniConfig.get().favoriteRecipes;
+        if (!list.remove(id)) list.add(id);
+        OmniConfig.save();
     }
 
     public List<RecipeGroup> filteredRecipeGroups(String query) {
@@ -186,7 +228,7 @@ public final class StorageService {
         for (RecipeGroup g : recipeGroups) {
             String name = g.result().getHoverName().getString().toLowerCase(Locale.ROOT);
             String id = BuiltInRegistries.ITEM.getKey(g.result().getItem()).toString().toLowerCase(Locale.ROOT);
-            if (!matches(tokens, name, id)) continue;
+            if (!matchesQuery(tokens, name + " " + id, 0, false)) continue;
             if (onlyCraftable) {
                 boolean any = false;
                 for (RecipeEntry v : g.variants()) {
@@ -196,6 +238,7 @@ public final class StorageService {
             }
             out.add(g);
         }
+        sortEntries(out, RecipeGroup::result, g -> 0L, g -> g.result().getHoverName());
         return out;
     }
 
@@ -233,6 +276,28 @@ public final class StorageService {
     private static boolean matches(String[] tokens, String name, String id) {
         for (String t : tokens) {
             if (!name.contains(t) && !id.contains(t)) return false;
+        }
+        return true;
+    }
+
+    /** 支持数量筛选语法：>N >=N <N <=N =N；其它词按文本匹配。 */
+    private static boolean matchesQuery(String[] tokens, String text, long total, boolean useNumeric) {
+        for (String t : tokens) {
+            if (useNumeric && (t.startsWith(">") || t.startsWith("<") || t.startsWith("="))) {
+                try {
+                    boolean ok;
+                    if (t.startsWith(">=")) ok = total >= Long.parseLong(t.substring(2));
+                    else if (t.startsWith("<=")) ok = total <= Long.parseLong(t.substring(2));
+                    else if (t.startsWith(">")) ok = total > Long.parseLong(t.substring(1));
+                    else if (t.startsWith("<")) ok = total < Long.parseLong(t.substring(1));
+                    else ok = total == Long.parseLong(t.substring(1));
+                    if (!ok) return false;
+                    continue;
+                } catch (NumberFormatException ignored) {
+                    // 不是数字，按普通文本处理
+                }
+            }
+            if (!text.contains(t)) return false;
         }
         return true;
     }
@@ -588,6 +653,21 @@ public final class StorageService {
         status = "拿取中...";
     }
 
+    /** 只从指定的一个容器拿取（容器视图用）。 */
+    public void requestTakeFrom(Minecraft mc, BlockPos only, ItemStack reference, int amount, boolean all) {
+        if (reference == null || reference.isEmpty() || mc.player == null || only == null) return;
+        if (mode != Mode.IDLE) {
+            ItemStack copy = reference.copy();
+            pendingRequests.add(() -> requestTakeFrom(mc, only, copy, amount, all));
+            return;
+        }
+        beginTake(mc, reference.copy(), all ? Long.MAX_VALUE : amount, all);
+        takeQueue.clear();
+        takeQueue.add(only);
+        mode = Mode.TAKING;
+        status = "拿取中...";
+    }
+
     private void beginTake(Minecraft mc, ItemStack reference, long amount, boolean all) {
         takeRef = reference.copyWithCount(1);
         takeRemaining = amount;
@@ -741,7 +821,10 @@ public final class StorageService {
             takeMoved += moved;
             takeRemaining = Math.max(0, takeRemaining - moved);
             if (moved <= 0 && takeBefore > 0) takeFull = true;
-            if (moved > 0) recordOrigin(takeRef, s.pos());
+            if (moved > 0) {
+                recordOrigin(takeRef, s.pos());
+                addLog("取出", takeRef, moved, s.pos());
+            }
             Snapshot snap = snapshotFromMenu(mc, s, menu);
             if (snap != null) {
                 snapshots.put(s.pos(), snap);
@@ -1268,6 +1351,9 @@ public final class StorageService {
         } else {
             status = message != null ? message : (craftTaken > 0 ? "合成完成（" + craftTaken + " 次）" : "合成未完成（材料或工作台不可用）");
         }
+        if (craftTaken > 0 && !craftOutputRef.isEmpty()) {
+            addLog("合成", craftOutputRef, crafted, null);
+        }
         markRecipesDirty(mc);
     }
 
@@ -1308,6 +1394,7 @@ public final class StorageService {
     }
 
     private void beginDeposit(Minecraft mc, int invIndex, ItemStack ref, long amount, boolean all) {
+        lastDepositEntries.clear();
         depositRef = ref;
         depositRemaining = amount;
         depositAll = all;
@@ -1490,6 +1577,10 @@ public final class StorageService {
             long moved = Math.max(0, after - depositBefore);
             depositMoved += moved;
             depositRemaining = Math.max(0, depositRemaining - moved);
+            if (moved > 0) {
+                lastDepositEntries.add(new LogEntry(System.currentTimeMillis(), "存入", depositRef.copyWithCount(1), moved, s.pos()));
+                addLog("存入", depositRef, moved, s.pos());
+            }
             Snapshot snap = snapshotFromMenu(mc, s, menu);
             if (snap != null) {
                 snapshots.put(s.pos(), snap);
@@ -1602,6 +1693,99 @@ public final class StorageService {
         ZoneStore.save(mc);
     }
 
+    public BlockPos selectedContainer() { return selectedContainer; }
+    public void selectContainer(BlockPos pos) { selectedContainer = pos; }
+    public BlockPos hoveredContainer() { return hoveredContainer; }
+    public void setHoveredContainer(BlockPos pos) { hoveredContainer = pos; }
+    public List<LogEntry> log() { return opLog; }
+
+    /** 当前分区内的容器列表（容器视图用）。 */
+    public List<ContainerEntry> zoneContainers(Minecraft mc) {
+        List<ContainerEntry> out = new ArrayList<>();
+        Vec3 p = mc.player != null ? mc.player.position() : Vec3.ZERO;
+        for (Map.Entry<BlockPos, Snapshot> e : snapshots.entrySet()) {
+            Snapshot s = e.getValue();
+            int count = 0;
+            for (ItemStack st : s.slots()) {
+                if (!st.isEmpty()) count += st.getCount();
+            }
+            BlockPos pos = e.getKey();
+            ItemStack icon = mc.level == null ? ItemStack.EMPTY
+                    : new ItemStack(mc.level.getBlockState(pos).getBlock().asItem());
+            out.add(new ContainerEntry(pos, s.label(), icon, count, s.slots().size(),
+                    p.distanceTo(Vec3.atCenterOf(pos))));
+        }
+        out.sort(Comparator.comparingDouble(ContainerEntry::dist));
+        return out;
+    }
+
+    public List<ItemStack> containerContents(BlockPos pos) {
+        Snapshot s = snapshots.get(pos);
+        if (s == null) return List.of();
+        List<ItemStack> out = new ArrayList<>();
+        for (ItemStack st : s.slots()) {
+            if (!st.isEmpty()) out.add(st);
+        }
+        return out;
+    }
+
+    private void addLog(String kind, ItemStack ref, long count, BlockPos pos) {
+        if (ref == null || ref.isEmpty() || count <= 0) return;
+        opLog.add(0, new LogEntry(System.currentTimeMillis(), kind, ref.copyWithCount(1), count, pos));
+        while (opLog.size() > 24) opLog.remove(opLog.size() - 1);
+    }
+
+    /** 撤销最近一次存入：从当时存入的容器把东西取回来。 */
+    public void undoLastDeposit(Minecraft mc) {
+        if (mc.player == null) return;
+        if (mode != Mode.IDLE) {
+            pendingRequests.add(() -> undoLastDeposit(mc));
+            return;
+        }
+        if (lastDepositEntries.isEmpty()) {
+            status = "没有可撤销的存入";
+            return;
+        }
+        List<LogEntry> entries = new ArrayList<>(lastDepositEntries);
+        lastDepositEntries.clear();
+        long total = 0;
+        for (LogEntry e : entries) {
+            requestTakeFrom(mc, e.pos(), e.ref(), (int) Math.min(Integer.MAX_VALUE, e.count()), false);
+            total += e.count();
+            addLog("撤销", e.ref(), e.count(), e.pos());
+        }
+        status = "撤销存入：从 " + entries.size() + " 个容器取回 " + total + " 个";
+    }
+
+    /** 其它分区里某物品的总数（合成缺料提示用）。 */
+    public long countInOtherZones(Minecraft mc, Item item) {
+        long n = 0;
+        for (ZoneStore.Zone z : ZoneStore.zonesFor(mc)) {
+            if (activeZone != null && activeZone.id.equals(z.id)) continue;
+            for (Snapshot s : z.snapshots.values()) {
+                for (ItemStack st : s.slots()) {
+                    if (!st.isEmpty() && st.getItem() == item) n += st.getCount();
+                }
+            }
+        }
+        return n;
+    }
+
+    /** 其它分区里某物品所在的分区名与数量（第一个有货的分区）。 */
+    public String whereInOtherZones(Minecraft mc, Item item) {
+        for (ZoneStore.Zone z : ZoneStore.zonesFor(mc)) {
+            if (activeZone != null && activeZone.id.equals(z.id)) continue;
+            long n = 0;
+            for (Snapshot s : z.snapshots.values()) {
+                for (ItemStack st : s.slots()) {
+                    if (!st.isEmpty() && st.getItem() == item) n += st.getCount();
+                }
+            }
+            if (n > 0) return z.name + " " + n;
+        }
+        return "";
+    }
+
     /** 搜索词匹配到的容器（用于世界内高亮）。 */
     public Set<BlockPos> matchingContainers(String query) {
         long now = System.currentTimeMillis();
@@ -1660,7 +1844,7 @@ public final class StorageService {
         }
         List<GlobalItem> out = new ArrayList<>();
         for (int i = 0; i < icons.size(); i++) {
-            if (!matches(tokens, search.get(i), "")) continue;
+            if (!matchesQuery(tokens, search.get(i), totals.get(i), true)) continue;
             Map<String, Long> zmap = byZone.get(i);
             List<Map.Entry<String, Long>> ents = new ArrayList<>(zmap.entrySet());
             // 摘要按数量从多到少；队列目标选离玩家最近且有该物品的分区（避免被指引到很远的区）
@@ -1687,14 +1871,7 @@ public final class StorageService {
             ItemStack icon = icons.get(i);
             out.add(new GlobalItem(icon, icon.getHoverName(), totals.get(i), sb.toString(), primary, search.get(i)));
         }
-        int sortMode = OmniConfig.get().sortMode;
-        if (sortMode == 1) {
-            out.sort((a, b) -> Long.compare(b.total(), a.total()));
-        } else if (sortMode == 2) {
-            out.sort((a, b) -> Long.compare(a.total(), b.total()));
-        } else {
-            out.sort((a, b) -> a.name().getString().compareToIgnoreCase(b.name().getString()));
-        }
+        sortEntries(out, GlobalItem::icon, GlobalItem::total, GlobalItem::name);
         return out;
     }
 
