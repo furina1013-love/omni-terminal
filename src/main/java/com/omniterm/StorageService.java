@@ -107,7 +107,7 @@ public final class StorageService {
     private ZoneStore.Zone activeZone;
     private Runnable afterScanAction;
     public record GlobalItem(ItemStack icon, Component name, long total, String zones, String primaryZoneId, String searchText, boolean favorite) {}
-    public record ContainerEntry(BlockPos pos, String label, ItemStack icon, int itemCount, int slots, double dist) {}
+    public record ContainerEntry(BlockPos pos, String label, ItemStack icon, int itemCount, int slots, double dist, String note) {}
     public record LogEntry(long time, String kind, ItemStack ref, long count, BlockPos pos) {}
 
     // 存入（背包 → 容器）
@@ -151,6 +151,9 @@ public final class StorageService {
     private long containerCacheAt;
     private List<ContainerEntry> containerCache;
     private final List<LogEntry> lastDepositEntries = new ArrayList<>();
+    private String locateZoneId;
+    private ItemStack locateItem = ItemStack.EMPTY;
+    private long lastAutoScanAt;
     private String matchCacheQuery;
     private Set<BlockPos> matchCacheSet = Set.of();
     private long matchCacheAt;
@@ -350,6 +353,7 @@ public final class StorageService {
                 return;
             }
             processQueue(mc);
+            if (mode == Mode.IDLE) maybeAutoRescan(mc);
             return;
         }
         if (session != null) session.tick();
@@ -1649,6 +1653,7 @@ public final class StorageService {
             ZoneStore.save(mc);
         }
         activeZone = z;
+        lastAutoScanAt = System.currentTimeMillis();
         snapshots.clear();
         items.clear();
         recipes = new ArrayList<>();
@@ -1659,7 +1664,16 @@ public final class StorageService {
         if (z != null) {
             detectCraftingTable(mc);
             markRecipesDirty(mc);
-            if (mode == Mode.IDLE) {
+            if (locateZoneId != null && locateZoneId.equals(z.id) && !locateItem.isEmpty()) {
+                BlockPos found = findContainerWith(locateItem);
+                if (found != null) {
+                    selectedContainer = found;
+                    status = "已定位 " + locateItem.getHoverName().getString() + " → 容器 ("
+                            + found.getX() + "," + found.getY() + "," + found.getZ() + ")";
+                }
+                locateZoneId = null;
+                locateItem = ItemStack.EMPTY;
+            } else if (mode == Mode.IDLE) {
                 status = "分区: " + z.name + (z.queue.isEmpty() ? "" : " · 队列 " + z.queue.size());
             }
         } else if (mode == Mode.IDLE) {
@@ -1685,6 +1699,16 @@ public final class StorageService {
         ZoneStore.save(mc);
     }
 
+    private void maybeAutoRescan(Minecraft mc) {
+        int sec = OmniConfig.get().autoRescanSeconds;
+        if (sec <= 0 || activeZone == null || mc.screen != null || mc.player == null) return;
+        long now = System.currentTimeMillis();
+        if (now - lastAutoScanAt < sec * 1000L) return;
+        if (mc.player.isShiftKeyDown()) return;
+        lastAutoScanAt = now;
+        beginScan(mc);
+    }
+
     private void processQueue(Minecraft mc) {
         if (activeZone == null || activeZone.queue.isEmpty() || mc.screen != null || mc.player == null) return;
         if (mc.player.isShiftKeyDown()) return;
@@ -1704,6 +1728,67 @@ public final class StorageService {
         queueRetry = q;
         requestTake(mc, q.ref(), q.all() ? 0 : q.amount(), q.all());
         ZoneStore.save(mc);
+    }
+
+    public String locateZoneId() { return locateZoneId; }
+    public ItemStack locateItem() { return locateItem; }
+
+    /** 从全局视图"定位"到某分区的某物品：到达该分区后自动选中它所在的容器。 */
+    public void setLocate(ZoneStore.Zone z, ItemStack item) {
+        if (z == null || item == null || item.isEmpty()) return;
+        locateZoneId = z.id;
+        locateItem = item.copyWithCount(1);
+        status = "定位: " + item.getHoverName().getString() + " → 前往「" + z.name + "」";
+    }
+
+    public static String containerKey(Minecraft mc, BlockPos pos) {
+        return ZoneStore.worldKey(mc) + "|" + ZoneStore.dimensionKey(mc) + "|"
+                + pos.getX() + "," + pos.getY() + "," + pos.getZ();
+    }
+
+    public static String containerNote(Minecraft mc, BlockPos pos) {
+        if (mc == null || pos == null) return "";
+        return OmniConfig.get().containerNotes.getOrDefault(containerKey(mc, pos), "");
+    }
+
+    public static void setContainerNote(Minecraft mc, BlockPos pos, String note) {
+        if (mc == null || pos == null) return;
+        if (note == null || note.isBlank()) OmniConfig.get().containerNotes.remove(containerKey(mc, pos));
+        else OmniConfig.get().containerNotes.put(containerKey(mc, pos), note.trim());
+        OmniConfig.save();
+        invalidateCachesStatic();
+    }
+
+    private static void invalidateCachesStatic() {
+        StorageService s = INSTANCE;
+        s.aggCacheAt = 0;
+        s.containerCacheAt = 0;
+    }
+
+    /** 潜影盒内容预览行（物品提示用）。 */
+    public static List<Component> shulkerPreview(ItemStack st) {
+        List<Component> out = new ArrayList<>();
+        if (st == null || st.isEmpty()) return out;
+        try {
+            var contents = st.get(net.minecraft.core.component.DataComponents.CONTAINER);
+            if (contents == null) return out;
+            Map<Item, Long> counts = new LinkedHashMap<>();
+            contents.allItemsCopyStream().forEach(s -> {
+                if (s != null && !s.isEmpty()) counts.merge(s.getItem(), (long) s.getCount(), Long::sum);
+            });
+            if (counts.isEmpty()) return out;
+            StringBuilder sb = new StringBuilder("内容: ");
+            int n = 0;
+            for (Map.Entry<Item, Long> e : counts.entrySet()) {
+                if (n >= 6) { sb.append("…"); break; }
+                if (n > 0) sb.append("、");
+                sb.append(new ItemStack(e.getKey()).getHoverName().getString()).append("×").append(e.getValue());
+                n++;
+            }
+            out.add(Component.literal(sb.toString()));
+        } catch (Exception ignored) {
+        }
+        return out;
     }
 
     public BlockPos selectedContainer() { return selectedContainer; }
@@ -1729,7 +1814,7 @@ public final class StorageService {
             ItemStack icon = mc.level == null ? ItemStack.EMPTY
                     : new ItemStack(mc.level.getBlockState(pos).getBlock().asItem());
             out.add(new ContainerEntry(pos, s.label(), icon, count, s.slots().size(),
-                    p.distanceTo(Vec3.atCenterOf(pos))));
+                    p.distanceTo(Vec3.atCenterOf(pos)), containerNote(mc, pos)));
         }
         out.sort(Comparator.comparingDouble(ContainerEntry::dist));
         containerCache = out;
@@ -1801,6 +1886,30 @@ public final class StorageService {
             if (n > 0) return z.name + " " + n;
         }
         return "";
+    }
+
+    private BlockPos findContainerWith(ItemStack ref) {
+        for (Map.Entry<BlockPos, Snapshot> e : snapshots.entrySet()) {
+            for (ItemStack st : e.getValue().slots()) {
+                if (!st.isEmpty() && ItemStack.isSameItemSameComponents(st, ref)) return e.getKey();
+            }
+        }
+        return null;
+    }
+
+    /** 从其它分区把某物品加入取物队列（合成补料用），返回加入的数量。 */
+    public int queueItemFromOtherZones(Minecraft mc, Item item, int amount) {
+        if (mc.player == null || amount <= 0) return 0;
+        for (GlobalItem gi : otherZoneItems(mc, "")) {
+            if (gi.icon().getItem() == item) {
+                ZoneStore.Zone z = ZoneStore.findById(gi.primaryZoneId());
+                if (z != null) {
+                    queueTake(mc, z, gi.icon(), amount, false);
+                    return amount;
+                }
+            }
+        }
+        return 0;
     }
 
     /** 搜索词匹配到的容器（用于世界内高亮）。 */
@@ -2007,6 +2116,88 @@ public final class StorageService {
         if (mc.player == null) return;
         mc.gameMode.handleContainerInput(mc.player.inventoryMenu.containerId, invMenuSlot(invIndex), button,
                 ContainerInput.PICKUP, mc.player);
+    }
+
+    /** 一键整理背包：先把同种物品合并堆叠，再按名称排序（主背包 + 快捷栏 0..35 一起排）。 */
+    public void organizeInventory(Minecraft mc) {
+        if (mc.player == null) return;
+        if (mode != Mode.IDLE) {
+            pendingRequests.add(() -> organizeInventory(mc));
+            return;
+        }
+        if (isCarrying(mc)) returnCarriedToInventory(mc);
+        // 1) 合并同类堆
+        for (int i = 0; i < 36; i++) {
+            ItemStack a = mc.player.getInventory().getItem(i);
+            if (a.isEmpty() || a.getCount() >= a.getMaxStackSize()) continue;
+            for (int j = 0; j < 36; j++) {
+                if (j == i) continue;
+                ItemStack b = mc.player.getInventory().getItem(j);
+                if (b.isEmpty() || !ItemStack.isSameItemSameComponents(a, b)) continue;
+                if (b.getCount() >= b.getMaxStackSize()) continue;
+                cursorClick(mc, i, 0);
+                cursorClick(mc, j, 0);
+                if (!mc.player.inventoryMenu.getCarried().isEmpty()) cursorClick(mc, i, 0);
+                break;
+            }
+        }
+        // 2) 按名称排序
+        List<ItemStack> desired = new ArrayList<>();
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = mc.player.getInventory().getItem(i);
+            if (!st.isEmpty()) desired.add(st.copy());
+        }
+        desired.sort(Comparator.comparing(s -> s.getHoverName().getString().toLowerCase(Locale.ROOT)));
+        for (int p = 0; p < 36; p++) {
+            ItemStack want = p < desired.size() ? desired.get(p) : ItemStack.EMPTY;
+            ItemStack cur = mc.player.getInventory().getItem(p);
+            if (sameStack(want, cur)) continue;
+            if (want.isEmpty()) {
+                int q = -1;
+                for (int k = p + 1; k < 36; k++) {
+                    if (!mc.player.getInventory().getItem(k).isEmpty()) { q = k; break; }
+                }
+                if (q < 0) break;
+                swapSlots(mc, p, q);
+            } else {
+                int q = -1;
+                for (int k = p + 1; k < 36; k++) {
+                    if (sameStack(want, mc.player.getInventory().getItem(k))) { q = k; break; }
+                }
+                if (q < 0) {
+                    for (int k = p + 1; k < 36; k++) {
+                        ItemStack cand = mc.player.getInventory().getItem(k);
+                        if (!cand.isEmpty() && ItemStack.isSameItemSameComponents(want, cand)) { q = k; break; }
+                    }
+                }
+                if (q < 0) continue;
+                swapSlots(mc, p, q);
+            }
+        }
+        status = "背包已整理";
+    }
+
+    private static boolean sameStack(ItemStack a, ItemStack b) {
+        if (a.isEmpty() && b.isEmpty()) return true;
+        if (a.isEmpty() || b.isEmpty()) return false;
+        return ItemStack.isSameItemSameComponents(a, b) && a.getCount() == b.getCount();
+    }
+
+    private void swapSlots(Minecraft mc, int a, int b) {
+        ItemStack sa = mc.player.getInventory().getItem(a);
+        ItemStack sb = mc.player.getInventory().getItem(b);
+        if (sa.isEmpty() && sb.isEmpty()) return;
+        if (sa.isEmpty()) {
+            cursorClick(mc, b, 0);
+            cursorClick(mc, a, 0);
+        } else if (sb.isEmpty()) {
+            cursorClick(mc, a, 0);
+            cursorClick(mc, b, 0);
+        } else {
+            cursorClick(mc, a, 0);
+            cursorClick(mc, b, 0);
+            cursorClick(mc, a, 0);
+        }
     }
 
     /** 把光标上的物品放回背包：优先合并同类未满堆，其次空槽；背包满则丢到地上。 */

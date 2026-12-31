@@ -62,6 +62,12 @@ public final class OmniConfig {
     public java.util.List<String> favoriteRecipes = new java.util.ArrayList<>();
     /** 搜索历史（最多 8 条）。 */
     public java.util.List<String> searchHistory = new java.util.ArrayList<>();
+    /** 容器备注：key = 世界|维度|x,y,z，value = 备注名。 */
+    public java.util.Map<String, String> containerNotes = new java.util.LinkedHashMap<>();
+    /** 自动重扫间隔（秒，0 = 关闭）：在分区内空闲时每隔这么久静默重扫一次。 */
+    public int autoRescanSeconds = 0;
+    /** 上次停留的页签：0=物品，1=合成，2=容器。 */
+    public int lastTab = 0;
     /** 智能创建分区时的安全边距（格）：只圈选距离 <= (交互上限 - 边距) 的容器，保证位置稍微走动也不会够不到（0-3）。 */
     public double zoneSafeMargin = 0.5;
     /** 分区自定范围上限（格，0 = 自动使用交互距离上限 blockInteractionRange + 1.0）；大于 0 时取 min(自定义, 交互上限)，可以更小。 */
@@ -116,6 +122,9 @@ public final class OmniConfig {
         if (favorites == null) favorites = new java.util.ArrayList<>();
         if (favoriteRecipes == null) favoriteRecipes = new java.util.ArrayList<>();
         if (searchHistory == null) searchHistory = new java.util.ArrayList<>();
+        if (containerNotes == null) containerNotes = new java.util.LinkedHashMap<>();
+        autoRescanSeconds = Math.max(0, Math.min(600, autoRescanSeconds));
+        lastTab = Math.max(0, Math.min(2, lastTab));
         if (craftPreferences == null) craftPreferences = new LinkedHashMap<>();
         if (craftDisabled == null) craftDisabled = new LinkedHashMap<>();
     }

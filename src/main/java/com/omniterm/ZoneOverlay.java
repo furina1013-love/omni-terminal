@@ -179,6 +179,7 @@ final class ZoneOverlay {
         if (az != null && !az.queue.isEmpty()) line += " · 队列 " + az.queue.size();
         gg.text(mc.font, line, x, y, 0xFFFFFFFF, true);
         // "前往分区"指引：经验条上方居中，箭头按镜头朝向实时旋转
+        boolean guidanceShown = false;
         for (ZoneStore.Zone z : zones) {
             if (z.queue.isEmpty()) continue;
             Vec3 p = mc.player.position();
@@ -195,7 +196,30 @@ final class ZoneOverlay {
             double angle = Math.atan2(dir.z, dir.x);
             drawArrow(gg, tx - 14, ty + 4, angle, 0xFFFFD36E);
             gg.text(mc.font, label, tx, ty, 0xFFFFD36E, true);
+            guidanceShown = true;
             break;
+        }
+        // 没有队列时，显示"定位"指引（全局视图 Ctrl+点击其它分区的物品）
+        String locateId = StorageService.get().locateZoneId();
+        if (!guidanceShown && locateId != null) {
+            ZoneStore.Zone lz = ZoneStore.findById(locateId);
+            if (lz != null && mc.player != null) {
+                Vec3 p = mc.player.position();
+                double dx = lz.x + 0.5 - p.x;
+                double dz = lz.z + 0.5 - p.z;
+                double dist = Math.sqrt(dx * dx + dz * dz + (lz.y - p.y) * (lz.y - p.y));
+                String label = "定位「" + lz.name + "」" + (int) Math.ceil(dist) + "格 · "
+                        + StorageService.get().locateItem().getHoverName().getString();
+                int tw = mc.font.width(label);
+                int cx = gg.guiWidth() / 2;
+                int ty = gg.guiHeight() - 64;
+                int tx = cx - tw / 2;
+                org.joml.Vector3f dir = new org.joml.Vector3f((float) dx, 0f, (float) dz);
+                new org.joml.Quaternionf(mc.gameRenderer.getMainCamera().rotation()).conjugate().transform(dir);
+                double angle = Math.atan2(dir.z, dir.x);
+                drawArrow(gg, tx - 14, ty + 4, angle, 0xFF9CDCFE);
+                gg.text(mc.font, label, tx, ty, 0xFF9CDCFE, true);
+            }
         }
     }
 

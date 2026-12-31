@@ -99,6 +99,11 @@ public final class TerminalScreen extends Screen {
     private int takeSelY;
     private int depositAllX;
     private int depositAllY;
+    private int restockX;
+    private int restockY;
+    private int organizeX;
+    private int organizeY;
+    private EditBox noteBox;
     private final java.util.Set<String> selectedKeys = new java.util.LinkedHashSet<>();
 
     public static String currentQuery() {
@@ -120,6 +125,8 @@ public final class TerminalScreen extends Screen {
     @Override
     protected void init() {
         openingChild = false;
+        craftTab = cfg.lastTab == 1 && cfg.showCraftingTab;
+        containerTab = cfg.lastTab == 2;
         cols = cfg.gridColumns;
         rows = cfg.gridRows;
         gridW = cols * CELL;
@@ -170,6 +177,15 @@ public final class TerminalScreen extends Screen {
         takeSelY = gridY + 182;
         depositAllX = infoX;
         depositAllY = gridY + 198;
+        restockX = infoX;
+        restockY = gridY + 216;
+        organizeX = infoX + 98;
+        organizeY = gridY + 198;
+        noteBox = new EditBox(font, infoX, gridY + 152, 140, 14, Component.literal("备注"));
+        noteBox.setMaxLength(24);
+        noteBox.setHint(Component.literal("备注（回车保存）"));
+        addRenderableWidget(noteBox);
+        noteBox.setVisible(false);
         zoneBtnX = infoX;
         zoneBtnY = top + 6;
         manageBtnX = infoX + 76;
@@ -247,6 +263,13 @@ public final class TerminalScreen extends Screen {
         else if (showContainers) total = selContainer == null ? containerList.size() : containerItems.size();
         else if (global) total = globalList.size();
         else total = itemList.isEmpty() ? otherList.size() : itemList.size();
+        if (noteBox != null) {
+            noteBox.setVisible(showContainers && selContainer != null);
+            if (showContainers && selContainer != null && !noteBox.isFocused()) {
+                String note = StorageService.containerNote(minecraft, selContainer);
+                if (!noteBox.getValue().equals(note)) noteBox.setValue(note);
+            }
+        }
         final List<StorageService.GlobalItem> shownOther = otherList;
         final List<StorageService.ContainerEntry> shownContainers = containerList;
         final List<ItemStack> shownContainerItems = containerItems;
@@ -287,7 +310,8 @@ public final class TerminalScreen extends Screen {
                     drawCount(gg, c, x, y);
                     if (hover) {
                         service.setHoveredContainer(ce.pos());
-                        gg.setTooltipForNextFrame(Component.literal(ce.label() + "\n位置: " + ce.pos().getX() + ", "
+                        String noteLine = ce.note().isEmpty() ? "" : "\n备注: " + ce.note();
+                        gg.setTooltipForNextFrame(Component.literal(ce.label() + noteLine + "\n位置: " + ce.pos().getX() + ", "
                                 + ce.pos().getY() + ", " + ce.pos().getZ() + " · " + (int) ce.dist() + " 格\n"
                                 + "物品 " + ce.itemCount() + " 个 / " + ce.slots() + " 格\n点击查看内容并在世界内高亮"), mouseX, mouseY);
                     }
@@ -318,9 +342,11 @@ public final class TerminalScreen extends Screen {
                                         minecraft.player, net.minecraft.world.item.TooltipFlag.NORMAL));
                         lines.add(Component.literal("数量: " + e.total()));
                         lines.addAll(countBreakdown(e.icon(), e.total()));
+                        lines.addAll(StorageService.shulkerPreview(e.icon()));
                         lines.add(Component.literal(e.zones()));
                         lines.add(Component.literal(gviewRow ? "点击加入取物队列（到达该分区入口自动取出）"
                                 : "不在当前分区 · 点击加入队列并指引前往"));
+                        lines.add(Component.literal("Ctrl+左键 定位到所在容器"));
                         gg.setTooltipForNextFrame(font, lines, java.util.Optional.empty(), mouseX, mouseY);
                     } catch (Exception ex) {
                         gg.setTooltipForNextFrame(Component.literal(e.name().getString() + "\n数量: " + e.total()
@@ -398,9 +424,13 @@ public final class TerminalScreen extends Screen {
             drawButton(gg, takeSelX, takeSelY, 96, 14, "拿取所选(" + selectedKeys.size() + ")",
                     inRect(mouseX, mouseY, takeSelX, takeSelY, 96, 14), true);
         }
-        if (!showCraft && !showContainers && cfg.showInventory) {
-            drawButton(gg, depositAllX, depositAllY, 96, 14, "存入背包全部",
-                    inRect(mouseX, mouseY, depositAllX, depositAllY, 96, 14), true);
+        if (!showCraft && !showContainers) {
+            if (cfg.showInventory) {
+                drawButton(gg, depositAllX, depositAllY, 96, 14, "存入背包全部",
+                        inRect(mouseX, mouseY, depositAllX, depositAllY, 96, 14), true);
+            }
+            drawButton(gg, organizeX, organizeY, 50, 14, "整理背包",
+                    inRect(mouseX, mouseY, organizeX, organizeY, 50, 14), true);
         }
 
         if (cfg.showInventory && minecraft != null && minecraft.player != null) {
@@ -548,10 +578,11 @@ public final class TerminalScreen extends Screen {
                     maxCraft > 0 ? 0xFF7FD17F : 0xFFD17F7F);
         }
         if (!variant.craftable()) {
-            // 缺料提示：差多少、其它分区哪里有
+            // 缺料提示：差多少、其它分区哪里有；"补料"按钮把缺的材料从其它分区排队取来
             String hint = missingHint(variant, have, groups);
             if (!hint.isEmpty()) {
-                gg.text(font, Component.literal(trim(hint, INFO_W)), infoX, gridY + 218, 0xFFE6C07B);
+                drawButton(gg, restockX, restockY, 40, 14, "补料", inRect(mouseX, mouseY, restockX, restockY, 40, 14), true);
+                gg.text(font, Component.literal(trim(hint, 104)), infoX + 44, restockY + 3, 0xFFE6C07B);
             }
         }
         gg.text(font, Component.literal("数量"), infoX, craftQtyY + 3, 0xFFB0B8C4);
@@ -717,6 +748,7 @@ public final class TerminalScreen extends Screen {
                                 minecraft.player, net.minecraft.world.item.TooltipFlag.NORMAL));
                 lines.add(Component.literal("数量: " + exact));
                 lines.addAll(countBreakdown(icon, exact));
+                lines.addAll(StorageService.shulkerPreview(icon));
                 gg.setTooltipForNextFrame(font, lines, java.util.Optional.empty(), mouseX, mouseY);
                 return;
             }
@@ -747,12 +779,16 @@ public final class TerminalScreen extends Screen {
             craftTab = false;
             containerTab = false;
             scroll = 0;
+            OmniConfig.get().lastTab = 0;
+            OmniConfig.save();
             return true;
         }
         if (cfg.showCraftingTab && inRect(mx, my, tabCraftX, tabY, 42, 14)) {
             craftTab = true;
             containerTab = false;
             scroll = 0;
+            OmniConfig.get().lastTab = 1;
+            OmniConfig.save();
             return true;
         }
         if (inRect(mx, my, containerTabX, tabY, 42, 14)) {
@@ -762,6 +798,8 @@ public final class TerminalScreen extends Screen {
             containerTab = true;
             craftTab = false;
             scroll = 0;
+            OmniConfig.get().lastTab = 2;
+            OmniConfig.save();
             return true;
         }
         if (cfg.showCraftingTab && craftTab && !(globalView || service.activeZone() == null)
@@ -804,6 +842,10 @@ public final class TerminalScreen extends Screen {
                     }
                 }
             }
+            return true;
+        }
+        if (!(craftTab && cfg.showCraftingTab) && !containerTab && inRect(mx, my, organizeX, organizeY, 50, 14)) {
+            service.organizeInventory(minecraft);
             return true;
         }
         if (cfg.showInventory && !(craftTab && cfg.showCraftingTab) && !containerTab
@@ -869,6 +911,23 @@ public final class TerminalScreen extends Screen {
                 OmniConfig c0 = OmniConfig.get();
                 c0.craftAmountByItems = !c0.craftAmountByItems;
                 OmniConfig.save();
+                return true;
+            }
+            if (variant != null && !variant.craftable() && inRect(mx, my, restockX, restockY, 40, 14)) {
+                Map<Item, Long> have = service.availableItems(minecraft);
+                for (CraftGroup grp : craftGroups(variant)) {
+                    List<Holder<Item>> ord = CraftPrefs.ordered(grp.opts());
+                    long hv = 0;
+                    for (Holder<Item> h : ord) hv += have.getOrDefault(h.value(), 0L);
+                    if (hv >= grp.need()) continue;
+                    int missing = (int) Math.min(Integer.MAX_VALUE, grp.need() - hv);
+                    for (Holder<Item> h : grp.opts()) {
+                        if (!service.whereInOtherZones(minecraft, h.value()).isEmpty()) {
+                            service.queueItemFromOtherZones(minecraft, h.value(), missing);
+                            break;
+                        }
+                    }
+                }
                 return true;
             }
             if (variant != null) {
@@ -969,8 +1028,15 @@ public final class TerminalScreen extends Screen {
                         return true;
                     }
                     if (ctrl) {
-                        String key = StorageService.favKey(ref);
-                        if (!selectedKeys.remove(key)) selectedKeys.add(key);
+                        ZoneStore.Zone az2 = service.activeZone();
+                        boolean sameZone = (az2 == null && "current".equals(g.primaryZoneId()))
+                                || (az2 != null && az2.id.equals(g.primaryZoneId()));
+                        if (!sameZone) {
+                            service.setLocate(ZoneStore.findById(g.primaryZoneId()), ref);
+                        } else {
+                            String key = StorageService.favKey(ref);
+                            if (!selectedKeys.remove(key)) selectedKeys.add(key);
+                        }
                         return true;
                     }
                     ZoneStore.Zone az = service.activeZone();
@@ -1218,6 +1284,17 @@ public final class TerminalScreen extends Screen {
 
     @Override
     public boolean keyPressed(KeyEvent event) {
+        if (noteBox != null && noteBox.isFocused()) {
+            if (event.key() == GLFW.GLFW_KEY_ENTER || event.key() == GLFW.GLFW_KEY_KP_ENTER) {
+                StorageService.setContainerNote(minecraft, service.selectedContainer(), noteBox.getValue());
+                setFocused(null);
+                return true;
+            }
+            if (event.key() == GLFW.GLFW_KEY_ESCAPE) {
+                setFocused(null);
+                return true;
+            }
+        }
         if (searchBox != null && searchBox.isFocused()) {
             if (event.key() == GLFW.GLFW_KEY_UP) {
                 cycleSearchHistory(1);
