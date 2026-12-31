@@ -56,9 +56,9 @@ public final class StorageService {
     public enum Mode { IDLE, SCANNING, TAKING, DEPOSITING, CRAFTING }
 
     public record Snapshot(BlockPos pos, List<ItemStack> slots, String label) {}
-    public record ItemEntry(ItemStack icon, Component name, long total, int containers, String searchText) {}
+    public record ItemEntry(ItemStack icon, Component name, long total, int containers, String searchText, boolean favorite) {}
     public record RecipeEntry(RecipeDisplayId id, ItemStack result, List<Ingredient> requirements, boolean craftable) {}
-    public record RecipeGroup(ItemStack result, List<RecipeEntry> variants) {}
+    public record RecipeGroup(ItemStack result, List<RecipeEntry> variants, boolean favorite) {}
     private record Click(int slot, int button, ContainerInput input) {}
 
     private static int sessionTimeoutMs() { return OmniConfig.get().openTimeoutMs; }
@@ -106,7 +106,7 @@ public final class StorageService {
     private final Deque<Runnable> pendingRequests = new ArrayDeque<>();
     private ZoneStore.Zone activeZone;
     private Runnable afterScanAction;
-    public record GlobalItem(ItemStack icon, Component name, long total, String zones, String primaryZoneId, String searchText) {}
+    public record GlobalItem(ItemStack icon, Component name, long total, String zones, String primaryZoneId, String searchText, boolean favorite) {}
     public record ContainerEntry(BlockPos pos, String label, ItemStack icon, int itemCount, int slots, double dist) {}
     public record LogEntry(long time, String kind, ItemStack ref, long count, BlockPos pos) {}
 
@@ -144,6 +144,12 @@ public final class StorageService {
     private BlockPos selectedContainer;
     private BlockPos hoveredContainer;
     private final List<LogEntry> opLog = new ArrayList<>();
+    private String aggCacheQuery;
+    private long aggCacheAt;
+    private List<GlobalItem> aggCacheGlobal;
+    private List<GlobalItem> aggCacheOther;
+    private long containerCacheAt;
+    private List<ContainerEntry> containerCache;
     private final List<LogEntry> lastDepositEntries = new ArrayList<>();
     private String matchCacheQuery;
     private Set<BlockPos> matchCacheSet = Set.of();
@@ -173,17 +179,17 @@ public final class StorageService {
         for (ItemEntry e : items) {
             if (matchesQuery(tokens, e.searchText(), e.total(), true)) out.add(e);
         }
-        sortEntries(out, ItemEntry::icon, ItemEntry::total, ItemEntry::name);
+        sortEntries(out, ItemEntry::favorite, ItemEntry::total, ItemEntry::name);
         return out;
     }
 
-    private <T> void sortEntries(List<T> out, java.util.function.Function<T, ItemStack> icon,
+    private <T> void sortEntries(List<T> out, java.util.function.Function<T, Boolean> fav,
                                  java.util.function.ToLongFunction<T> total,
                                  java.util.function.Function<T, Component> name) {
         int mode = OmniConfig.get().sortMode;
         out.sort((a, b) -> {
-            boolean fa = isFavorite(icon.apply(a));
-            boolean fb = isFavorite(icon.apply(b));
+            boolean fa = fav.apply(a);
+            boolean fb = fav.apply(b);
             if (fa != fb) return fa ? -1 : 1;
             if (mode == 1) return Long.compare(total.applyAsLong(b), total.applyAsLong(a));
             if (mode == 2) return Long.compare(total.applyAsLong(a), total.applyAsLong(b));
@@ -205,6 +211,8 @@ public final class StorageService {
         java.util.List<String> list = OmniConfig.get().favorites;
         if (!list.remove(k)) list.add(k);
         OmniConfig.save();
+        rebuildItems();
+        invalidateCaches();
     }
 
     public boolean isRecipeFavorite(ItemStack result) {
@@ -218,6 +226,8 @@ public final class StorageService {
         java.util.List<String> list = OmniConfig.get().favoriteRecipes;
         if (!list.remove(id)) list.add(id);
         OmniConfig.save();
+        recipesDirty = true;
+        dirtyMc = Minecraft.getInstance();
     }
 
     public List<RecipeGroup> filteredRecipeGroups(String query) {
@@ -238,7 +248,7 @@ public final class StorageService {
             }
             out.add(g);
         }
-        sortEntries(out, RecipeGroup::result, g -> 0L, g -> g.result().getHoverName());
+        sortEntries(out, RecipeGroup::favorite, g -> 0L, g -> g.result().getHoverName());
         return out;
     }
 
@@ -632,11 +642,13 @@ public final class StorageService {
         List<ItemEntry> list = new ArrayList<>();
         for (int i = 0; i < icons.size(); i++) {
             ItemStack icon = icons.get(i);
-            list.add(new ItemEntry(icon, icon.getHoverName(), totals.get(i)[0], (int) totals.get(i)[1], searchTextFor(icon)));
+            list.add(new ItemEntry(icon, icon.getHoverName(), totals.get(i)[0], (int) totals.get(i)[1], searchTextFor(icon),
+                    OmniConfig.get().favorites.contains(favKey(icon))));
         }
         list.sort(Comparator.comparing(ie -> ie.name().getString().toLowerCase(Locale.ROOT)));
         items.clear();
         items.addAll(list);
+        invalidateCaches();
     }
 
     // ------------------------------------------------------------------ 拿取
@@ -896,7 +908,8 @@ public final class StorageService {
         list.sort(Comparator.comparing(r -> r.result().getHoverName().getString().toLowerCase(Locale.ROOT)));
         List<RecipeGroup> groups = new ArrayList<>();
         for (Map.Entry<Item, List<RecipeEntry>> en : byResult.entrySet()) {
-            groups.add(new RecipeGroup(results.get(en.getKey()), en.getValue()));
+            groups.add(new RecipeGroup(results.get(en.getKey()), en.getValue(),
+                    OmniConfig.get().favoriteRecipes.contains(BuiltInRegistries.ITEM.getKey(en.getKey()).toString())));
         }
         groups.sort(Comparator.comparing(g -> g.result().getHoverName().getString().toLowerCase(Locale.ROOT)));
         recipeGroups = groups;
@@ -1701,6 +1714,9 @@ public final class StorageService {
 
     /** 当前分区内的容器列表（容器视图用）。 */
     public List<ContainerEntry> zoneContainers(Minecraft mc) {
+        long now = System.currentTimeMillis();
+        if (containerCache != null && now - containerCacheAt < 300) return containerCache;
+        containerCacheAt = now;
         List<ContainerEntry> out = new ArrayList<>();
         Vec3 p = mc.player != null ? mc.player.position() : Vec3.ZERO;
         for (Map.Entry<BlockPos, Snapshot> e : snapshots.entrySet()) {
@@ -1716,6 +1732,7 @@ public final class StorageService {
                     p.distanceTo(Vec3.atCenterOf(pos))));
         }
         out.sort(Comparator.comparingDouble(ContainerEntry::dist));
+        containerCache = out;
         return out;
     }
 
@@ -1811,12 +1828,30 @@ public final class StorageService {
 
     /** 所有分区缓存 + 当前位置（未分区）容器的聚合列表（全局视图用）。 */
     public List<GlobalItem> globalItems(Minecraft mc, String query) {
-        return aggregateZones(mc, query, false);
+        long now = System.currentTimeMillis();
+        if (aggCacheGlobal != null && query.equals(aggCacheQuery) && now - aggCacheAt < 300) return aggCacheGlobal;
+        recomputeAgg(mc, query);
+        return aggCacheGlobal;
+    }
+
+    private void recomputeAgg(Minecraft mc, String query) {
+        aggCacheQuery = query;
+        aggCacheAt = System.currentTimeMillis();
+        aggCacheGlobal = aggregateZones(mc, query, false);
+        aggCacheOther = aggregateZones(mc, query, true);
+    }
+
+    private void invalidateCaches() {
+        aggCacheAt = 0;
+        containerCacheAt = 0;
     }
 
     /** 除当前所在分区外的其它分区物品（当前分区视图搜不到时用于指引前往其它分区）。 */
     public List<GlobalItem> otherZoneItems(Minecraft mc, String query) {
-        return aggregateZones(mc, query, true);
+        long now = System.currentTimeMillis();
+        if (aggCacheOther != null && query.equals(aggCacheQuery) && now - aggCacheAt < 300) return aggCacheOther;
+        recomputeAgg(mc, query);
+        return aggCacheOther;
     }
 
     private List<GlobalItem> aggregateZones(Minecraft mc, String query, boolean excludeActive) {
@@ -1869,9 +1904,10 @@ public final class StorageService {
             }
             if (primary == null) continue;
             ItemStack icon = icons.get(i);
-            out.add(new GlobalItem(icon, icon.getHoverName(), totals.get(i), sb.toString(), primary, search.get(i)));
+            out.add(new GlobalItem(icon, icon.getHoverName(), totals.get(i), sb.toString(), primary, search.get(i),
+                    OmniConfig.get().favorites.contains(favKey(icon))));
         }
-        sortEntries(out, GlobalItem::icon, GlobalItem::total, GlobalItem::name);
+        sortEntries(out, GlobalItem::favorite, GlobalItem::total, GlobalItem::name);
         return out;
     }
 

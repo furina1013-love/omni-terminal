@@ -157,7 +157,7 @@ final class ZoneOverlay {
         if (mc.player == null || mc.level == null || mc.screen != null) return;
         List<ZoneStore.Zone> zones = ZoneStore.zonesFor(mc);
         // 世界中的分区名标签（投影到屏幕，跟随分区锚点）
-        for (ZoneStore.Zone z : zones) {
+        if (OmniConfig.get().showZoneLabels) for (ZoneStore.Zone z : zones) {
             Vec3 anchorTop = new Vec3(z.x + 0.5, z.y + 2.4, z.z + 0.5);
             double[] sp = project(mc, anchorTop, gg.guiWidth(), gg.guiHeight());
             if (sp == null) continue;

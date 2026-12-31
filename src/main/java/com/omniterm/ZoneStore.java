@@ -437,7 +437,7 @@ public final class ZoneStore {
     }
 
     public static void tickSave(Minecraft mc) {
-        if (!savePending) return;
+        if (!savePending || mc.level == null) return;
         long now = System.currentTimeMillis();
         if (now - lastSaveAt < 1500) return;
         savePending = false;

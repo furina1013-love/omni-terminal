@@ -70,6 +70,8 @@ public final class ConfigScreen extends Screen {
                 d -> { OmniConfig c = OmniConfig.get(); c.shareChestTrackerCache = !c.shareChestTrackerCache; OmniConfig.save(); }));
         rows.add(new Row("显示分区范围", () -> OmniConfig.get().showZoneRange ? "开" : "关", true,
                 d -> { OmniConfig c = OmniConfig.get(); c.showZoneRange = !c.showZoneRange; OmniConfig.save(); }));
+        rows.add(new Row("显示分区名标签", () -> OmniConfig.get().showZoneLabels ? "开" : "关", true,
+                d -> { OmniConfig c = OmniConfig.get(); c.showZoneLabels = !c.showZoneLabels; OmniConfig.save(); }));
         rows.add(new Row("分区安全边距(格)", () -> String.format("%.1f", OmniConfig.get().zoneSafeMargin), false,
                 d -> { OmniConfig c = OmniConfig.get(); c.zoneSafeMargin = clamp((int) Math.round(c.zoneSafeMargin * 10) + d * 2, 0, 30) / 10.0; OmniConfig.save(); }));
         rows.add(new Row("分区自定范围(0=自动)", () -> OmniConfig.get().zoneCustomReach <= 0 ? "自动" : String.format("%.1f", OmniConfig.get().zoneCustomReach), false,
