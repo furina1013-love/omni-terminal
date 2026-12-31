@@ -446,6 +446,7 @@ public final class ZoneStore {
     }
 
     public static void save(Minecraft mc) {
+        if (mc.level == null) return; // 没有世界时无法序列化物品，避免把快照写空
         RegistryOps<JsonElement> ops = ops(mc);
         JsonObject root = new JsonObject();
         JsonArray arr = new JsonArray();

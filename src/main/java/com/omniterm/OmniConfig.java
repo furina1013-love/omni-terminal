@@ -52,6 +52,8 @@ public final class OmniConfig {
     public boolean showCraftableCount = true;
     /** 合成页"可做"过滤：开启后配方列表只显示材料足够的配方。 */
     public boolean craftableOnly = false;
+    /** 列表排序：0=名称，1=数量从多到少，2=数量从少到多。 */
+    public int sortMode = 0;
     /** 智能创建分区时的安全边距（格）：只圈选距离 <= (交互上限 - 边距) 的容器，保证位置稍微走动也不会够不到（0-3）。 */
     public double zoneSafeMargin = 0.5;
     /** 分区自定范围上限（格，0 = 自动使用交互距离上限 blockInteractionRange + 1.0）；大于 0 时取 min(自定义, 交互上限)，可以更小。 */
@@ -99,6 +101,7 @@ public final class OmniConfig {
         scanRadius = Math.max(0.0, Math.min(64.0, scanRadius));
         openTimeoutMs = Math.max(800, Math.min(5000, openTimeoutMs));
         settleTicks = Math.max(0, Math.min(10, settleTicks));
+        sortMode = Math.max(0, Math.min(2, sortMode));
         zoneSafeMargin = Math.max(0.0, Math.min(3.0, zoneSafeMargin));
         zoneCustomReach = Math.max(0.0, Math.min(10.0, zoneCustomReach));
         craftAmount = Math.max(1, Math.min(9999, craftAmount));

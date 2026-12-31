@@ -81,9 +81,9 @@ public final class ContainerSession {
         }
     }
 
-    public boolean onServerClosed() {
+    public boolean onServerClosed(Minecraft mc) {
         if (menu == null) return false;
-        menu = null;
+        detach(mc);
         if (phase == Phase.WAIT_SYNC || phase == Phase.SYNCED) {
             failure = "服务端关闭了菜单";
             phase = Phase.FAILED;

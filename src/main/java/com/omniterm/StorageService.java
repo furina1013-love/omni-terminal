@@ -138,6 +138,10 @@ public final class StorageService {
     private Minecraft dirtyMc;
     private boolean craftCollectStarted;
     private boolean craftReplaced;
+    private ZoneStore.QueuedTake queueRetry;
+    private String matchCacheQuery;
+    private Set<BlockPos> matchCacheSet = Set.of();
+    private long matchCacheAt;
     private Set<BlockPos> scanKeep = new HashSet<>();
     private final Map<Item, Integer> craftCollectTotals = new LinkedHashMap<>();
     private final Map<Item, Integer> craftCollectNeed = new LinkedHashMap<>();
@@ -162,6 +166,14 @@ public final class StorageService {
         List<ItemEntry> out = new ArrayList<>();
         for (ItemEntry e : items) {
             if (matches(tokens, e.searchText(), "")) out.add(e);
+        }
+        int mode = OmniConfig.get().sortMode;
+        if (mode == 1) {
+            out.sort((a, b) -> Long.compare(b.total(), a.total()));
+        } else if (mode == 2) {
+            out.sort((a, b) -> Long.compare(a.total(), b.total()));
+        } else {
+            out.sort((a, b) -> a.name().getString().compareToIgnoreCase(b.name().getString()));
         }
         return out;
     }
@@ -229,6 +241,11 @@ public final class StorageService {
 
     public void tick(Minecraft mc) {
         if (mc.player == null || mc.level == null) {
+            if (activeZone != null && !snapshots.isEmpty()) {
+                // 离开世界前把当前快照回写到分区对象（内存），避免丢数据
+                activeZone.snapshots.clear();
+                activeZone.snapshots.putAll(snapshots);
+            }
             if (!snapshots.isEmpty() || !items.isEmpty()) {
                 snapshots.clear();
                 items.clear();
@@ -242,6 +259,7 @@ public final class StorageService {
         }
         var dim = mc.level.dimension();
         if (lastDimension != null && !lastDimension.equals(dim)) {
+            if (mode != Mode.IDLE) cancel(mc); // 换维度先终止正在进行的任务，避免半途写错分区
             snapshots.clear();
             items.clear();
             recipes = new ArrayList<>();
@@ -288,6 +306,7 @@ public final class StorageService {
         pendingRequests.clear();
         activeZone = null;
         afterScanAction = null;
+        queueRetry = null;
         mode = Mode.IDLE;
         status = "就绪";
     }
@@ -313,6 +332,7 @@ public final class StorageService {
         pendingPickupRef = ItemStack.EMPTY;
         pendingRequests.clear();
         afterScanAction = null;
+        queueRetry = null;
         mode = Mode.IDLE;
         status = "已取消";
     }
@@ -547,14 +567,7 @@ public final class StorageService {
         List<ItemEntry> list = new ArrayList<>();
         for (int i = 0; i < icons.size(); i++) {
             ItemStack icon = icons.get(i);
-            StringBuilder sb = new StringBuilder();
-            sb.append(icon.getHoverName().getString().toLowerCase(Locale.ROOT)).append(' ');
-            sb.append(BuiltInRegistries.ITEM.getKey(icon.getItem()).toString().toLowerCase(Locale.ROOT)).append(' ');
-            for (Holder<Enchantment> h : icon.getEnchantments().keySet()) {
-                sb.append(h.value().description().getString().toLowerCase(Locale.ROOT)).append(' ');
-                h.unwrapKey().ifPresent(k -> sb.append(k.identifier().toString().toLowerCase(Locale.ROOT)).append(' '));
-            }
-            list.add(new ItemEntry(icon, icon.getHoverName(), totals.get(i)[0], (int) totals.get(i)[1], sb.toString()));
+            list.add(new ItemEntry(icon, icon.getHoverName(), totals.get(i)[0], (int) totals.get(i)[1], searchTextFor(icon)));
         }
         list.sort(Comparator.comparing(ie -> ie.name().getString().toLowerCase(Locale.ROOT)));
         items.clear();
@@ -607,7 +620,12 @@ public final class StorageService {
             } else {
                 pendingPickupRef = ItemStack.EMPTY;
                 status = takeFull ? "背包已满或无法拿取" : "没有可拿取的物品";
+                if (queueRetry != null && activeZone != null) {
+                    activeZone.queue.add(0, queueRetry); // 队列取物失败放回队首，别把请求丢了
+                    ZoneStore.requestSave(mc);
+                }
             }
+            queueRetry = null;
             rebuildItems();
             markRecipesDirty(mc);
         }
@@ -1518,6 +1536,7 @@ public final class StorageService {
 
     /** 玩家进入/离开分区锚点范围时切换工作缓存（每个分区的容器快照各自保存）。 */
     public void updateActiveZone(Minecraft mc) {
+        if (mode != Mode.IDLE) return; // 任务进行中不切换分区，等空闲后再切
         ZoneStore.Zone z = ZoneStore.activeAt(mc);
         if (z == activeZone) return;
         if (activeZone != null) {
@@ -1578,8 +1597,32 @@ public final class StorageService {
     private void processQueueDirect(Minecraft mc) {
         if (activeZone == null || activeZone.queue.isEmpty() || mode != Mode.IDLE) return;
         ZoneStore.QueuedTake q = activeZone.queue.remove(0);
+        queueRetry = q;
         requestTake(mc, q.ref(), q.all() ? 0 : q.amount(), q.all());
         ZoneStore.save(mc);
+    }
+
+    /** 搜索词匹配到的容器（用于世界内高亮）。 */
+    public Set<BlockPos> matchingContainers(String query) {
+        long now = System.currentTimeMillis();
+        if (query.equals(matchCacheQuery) && now - matchCacheAt < 400) return matchCacheSet;
+        matchCacheQuery = query;
+        matchCacheAt = now;
+        String[] tokens = tokens(query);
+        Set<BlockPos> out = new HashSet<>();
+        if (tokens.length > 0) {
+            for (Map.Entry<BlockPos, Snapshot> e : snapshots.entrySet()) {
+                for (ItemStack st : e.getValue().slots()) {
+                    if (st.isEmpty()) continue;
+                    if (matches(tokens, searchTextFor(st), "")) {
+                        out.add(e.getKey());
+                        break;
+                    }
+                }
+            }
+        }
+        matchCacheSet = out;
+        return out;
     }
 
     /** 所有分区缓存 + 当前位置（未分区）容器的聚合列表（全局视图用）。 */
@@ -1644,7 +1687,14 @@ public final class StorageService {
             ItemStack icon = icons.get(i);
             out.add(new GlobalItem(icon, icon.getHoverName(), totals.get(i), sb.toString(), primary, search.get(i)));
         }
-        out.sort((a, b) -> a.name().getString().compareToIgnoreCase(b.name().getString()));
+        int sortMode = OmniConfig.get().sortMode;
+        if (sortMode == 1) {
+            out.sort((a, b) -> Long.compare(b.total(), a.total()));
+        } else if (sortMode == 2) {
+            out.sort((a, b) -> Long.compare(a.total(), b.total()));
+        } else {
+            out.sort((a, b) -> a.name().getString().compareToIgnoreCase(b.name().getString()));
+        }
         return out;
     }
 
@@ -1677,7 +1727,14 @@ public final class StorageService {
     private static String searchTextFor(ItemStack st) {
         StringBuilder sb = new StringBuilder();
         sb.append(st.getHoverName().getString().toLowerCase(Locale.ROOT)).append(' ');
-        sb.append(BuiltInRegistries.ITEM.getKey(st.getItem()).toString().toLowerCase(Locale.ROOT)).append(' ');
+        var id = BuiltInRegistries.ITEM.getKey(st.getItem());
+        sb.append(id.toString().toLowerCase(Locale.ROOT)).append(' ');
+        sb.append('@').append(id.getNamespace().toLowerCase(Locale.ROOT)).append(' ');
+        try {
+            st.getItem().builtInRegistryHolder().tags().forEach(t ->
+                    sb.append('#').append(t.location().getPath().toLowerCase(Locale.ROOT)).append(' '));
+        } catch (Exception ignored) {
+        }
         for (Holder<Enchantment> h : st.getEnchantments().keySet()) {
             sb.append(h.value().description().getString().toLowerCase(Locale.ROOT)).append(' ');
             h.unwrapKey().ifPresent(k -> sb.append(k.identifier().toString().toLowerCase(Locale.ROOT)).append(' '));
@@ -1687,7 +1744,7 @@ public final class StorageService {
 
     private boolean snapshotHasItem(BlockPos pos, ItemStack ref) {
         Snapshot s = snapshots.get(pos);
-        if (s == null) return true;
+        if (s == null) return false;
         for (ItemStack st : s.slots()) {
             if (!st.isEmpty() && ItemStack.isSameItemSameComponents(st, ref)) return true;
         }
@@ -1696,7 +1753,7 @@ public final class StorageService {
 
     private boolean snapshotHasSpace(BlockPos pos, ItemStack ref) {
         Snapshot s = snapshots.get(pos);
-        if (s == null) return true;
+        if (s == null) return false;
         for (ItemStack st : s.slots()) {
             if (st.isEmpty()) return true;
             if (ItemStack.isSameItemSameComponents(st, ref) && st.getCount() < st.getMaxStackSize()) return true;
@@ -1706,7 +1763,7 @@ public final class StorageService {
 
     private boolean snapshotHasNeeded(BlockPos pos) {
         Snapshot s = snapshots.get(pos);
-        if (s == null) return true;
+        if (s == null) return false;
         for (ItemStack st : s.slots()) {
             if (!st.isEmpty() && craftCollectNeed.containsKey(st.getItem())) return true;
         }
@@ -1839,7 +1896,7 @@ public final class StorageService {
     public boolean onServerClosedMenu(Minecraft mc, int containerId) {
         long now = System.currentTimeMillis();
         if (session != null && session.matches(containerId)) {
-            session.onServerClosed();
+            session.onServerClosed(mc);
             return true;
         }
         if (containerId == lastClosedId && now - lastClosedAt < 3000) {

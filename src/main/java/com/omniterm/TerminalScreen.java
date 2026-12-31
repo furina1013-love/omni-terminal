@@ -88,6 +88,20 @@ public final class TerminalScreen extends Screen {
     private int showCraftableY;
     private int craftOnlyX;
     private int craftOnlyY;
+    private int sortBtnX;
+    private int sortBtnY;
+
+    public static String currentQuery() {
+        return lastQuery;
+    }
+
+    private static String sortLabel() {
+        return switch (OmniConfig.get().sortMode) {
+            case 1 -> "排序:数量↓";
+            case 2 -> "排序:数量↑";
+            default -> "排序:名称";
+        };
+    }
 
     public TerminalScreen() {
         super(Component.literal("Omni Terminal"));
@@ -95,6 +109,7 @@ public final class TerminalScreen extends Screen {
 
     @Override
     protected void init() {
+        openingChild = false;
         cols = cfg.gridColumns;
         rows = cfg.gridRows;
         gridW = cols * CELL;
@@ -134,6 +149,8 @@ public final class TerminalScreen extends Screen {
         showCraftableY = gridY + 152;
         craftOnlyX = infoX + 92;
         craftOnlyY = tabY;
+        sortBtnX = infoX + 70;
+        sortBtnY = gridY + 8;
         zoneBtnX = infoX;
         zoneBtnY = top + 6;
         manageBtnX = infoX + 76;
@@ -280,6 +297,8 @@ public final class TerminalScreen extends Screen {
         // 右侧信息列
         gg.text(font, Component.literal(showCraft ? "合成列表" : (global ? "全局列表" : "物品列表")), infoX, gridY, 0xFF9CDCFE);
         gg.text(font, Component.literal("共 " + total + " 项"), infoX, gridY + 12, 0xFFB0B8C4);
+        drawButton(gg, sortBtnX, sortBtnY, 76, 12, sortLabel(),
+                inRect(mouseX, mouseY, sortBtnX, sortBtnY, 76, 12), true);
         gg.text(font, Component.literal(trim(service.status(), INFO_W)), infoX, gridY + 28, 0xFFE6C07B);
         gg.text(font, Component.literal(service.isQuickShulker() ? "快捷潜影盒: 已安装" : "快捷潜影盒: 未安装"),
                 infoX, gridY + 46, service.isQuickShulker() ? 0xFF7FD17F : 0xFF888888);
@@ -637,6 +656,13 @@ public final class TerminalScreen extends Screen {
         }
         if (inRect(mx, my, zoneBtnX, zoneBtnY, 72, 14)) {
             if (service.activeZone() != null) globalView = !globalView;
+            return true;
+        }
+        if (inRect(mx, my, sortBtnX, sortBtnY, 76, 12)) {
+            OmniConfig c0 = OmniConfig.get();
+            c0.sortMode = (c0.sortMode + 1) % 3;
+            OmniConfig.save();
+            scroll = 0;
             return true;
         }
         if (inRect(mx, my, manageBtnX, manageBtnY, 72, 14)) {

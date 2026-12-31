@@ -10,6 +10,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.phys.Vec3;
@@ -98,9 +99,37 @@ final class ZoneOverlay {
                 line(vc, pose, cx - 0.3, ay + 0.02, cz, cx + 0.3, ay + 0.02, cz, 255, 255, 220, 3.0f);
                 line(vc, pose, cx, ay + 0.02, cz - 0.3, cx, ay + 0.02, cz + 0.3, 255, 255, 220, 3.0f);
             }
+            // 终端里搜索时，在世界内高亮包含匹配物品的容器
+            if (mc.screen instanceof TerminalScreen) {
+                String q = TerminalScreen.currentQuery();
+                if (q != null && !q.trim().isEmpty()) {
+                    for (BlockPos pos : StorageService.get().matchingContainers(q)) {
+                        drawBox(vc, pose, pos, cam, 255, 214, 90, 3.0f);
+                    }
+                }
+            }
             bs.endBatch();
         });
         HudElementRegistry.addLast(Identifier.fromNamespaceAndPath(OmniTerminal.MOD_ID, "zone_hud"), ZoneOverlay::renderHud);
+    }
+
+    private static void drawBox(VertexConsumer vc, PoseStack.Pose pose, BlockPos pos, Vec3 cam,
+                                int r, int g, int b, float width) {
+        double e = 0.006;
+        double x1 = pos.getX() - e - cam.x, y1 = pos.getY() - e - cam.y, z1 = pos.getZ() - e - cam.z;
+        double x2 = pos.getX() + 1 + e - cam.x, y2 = pos.getY() + 1 + e - cam.y, z2 = pos.getZ() + 1 + e - cam.z;
+        line(vc, pose, x1, y1, z1, x2, y1, z1, r, g, b, width);
+        line(vc, pose, x2, y1, z1, x2, y1, z2, r, g, b, width);
+        line(vc, pose, x2, y1, z2, x1, y1, z2, r, g, b, width);
+        line(vc, pose, x1, y1, z2, x1, y1, z1, r, g, b, width);
+        line(vc, pose, x1, y2, z1, x2, y2, z1, r, g, b, width);
+        line(vc, pose, x2, y2, z1, x2, y2, z2, r, g, b, width);
+        line(vc, pose, x2, y2, z2, x1, y2, z2, r, g, b, width);
+        line(vc, pose, x1, y2, z2, x1, y2, z1, r, g, b, width);
+        line(vc, pose, x1, y1, z1, x1, y2, z1, r, g, b, width);
+        line(vc, pose, x2, y1, z1, x2, y2, z1, r, g, b, width);
+        line(vc, pose, x2, y1, z2, x2, y2, z2, r, g, b, width);
+        line(vc, pose, x1, y1, z2, x1, y2, z2, r, g, b, width);
     }
 
     private static void line(VertexConsumer vc, PoseStack.Pose pose, double x1, double y1, double z1,
