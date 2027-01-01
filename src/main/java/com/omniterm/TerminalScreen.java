@@ -32,7 +32,7 @@ public final class TerminalScreen extends Screen {
     private static final int INFO_W = 150;
     private static final int TOP_AREA = 44;
     private static final int HELP_AREA = 18;
-    private static final int MIN_PANEL_H = 300;
+    private static final int MIN_PANEL_H = 322;
 
     private final StorageService service = StorageService.get();
     private final OmniConfig cfg = OmniConfig.get();
@@ -181,7 +181,7 @@ public final class TerminalScreen extends Screen {
         restockY = gridY + 216;
         organizeX = infoX + 98;
         organizeY = gridY + 198;
-        noteBox = new EditBox(font, infoX, gridY + 152, 140, 14, Component.literal("备注"));
+        noteBox = new EditBox(font, infoX, gridY + 142, 140, 14, Component.literal("备注"));
         noteBox.setMaxLength(24);
         noteBox.setHint(Component.literal("备注（回车保存）"));
         addRenderableWidget(noteBox);
@@ -371,7 +371,9 @@ public final class TerminalScreen extends Screen {
         gg.fill(trackX, thumbY, trackX + 3, thumbY + thumbH, 0xFF4A90D9);
 
         // 右侧信息列
-        gg.text(font, Component.literal(showCraft ? "合成列表" : (global ? "全局列表" : "物品列表")), infoX, gridY, 0xFF9CDCFE);
+        gg.text(font, Component.literal(showCraft ? "合成列表"
+                : showContainers ? (service.selectedContainer() == null ? "容器列表" : "容器内容")
+                : (global ? "全局列表" : "物品列表")), infoX, gridY, 0xFF9CDCFE);
         gg.text(font, Component.literal("共 " + total + " 项"), infoX, gridY + 12, 0xFFB0B8C4);
         drawButton(gg, sortBtnX, sortBtnY, 76, 12, sortLabel(),
                 inRect(mouseX, mouseY, sortBtnX, sortBtnY, 76, 12), true);
@@ -383,7 +385,7 @@ public final class TerminalScreen extends Screen {
 
         if (showCraft) {
             renderCraftInfo(gg, mouseX, mouseY);
-        } else if (!global && cfg.showInventory) {
+        } else if (!global && !showContainers && cfg.showInventory) {
             gg.text(font, Component.literal("背包操作"), infoX, gridY + 76, 0xFF9CDCFE);
             gg.text(font, Component.literal("左键 拾起 / 放下"), infoX, gridY + 88, 0xFFB0B8C4);
             gg.text(font, Component.literal("右键 半组 / 放 1 个"), infoX, gridY + 100, 0xFFB0B8C4);
@@ -397,7 +399,7 @@ public final class TerminalScreen extends Screen {
 
         if (showContainers) {
             if (selContainer == null) {
-                gg.text(font, Component.literal("容器列表 (" + total + ")"), infoX, gridY + 76, 0xFF9CDCFE);
+                gg.text(font, Component.literal("共 " + total + " 个容器"), infoX, gridY + 76, 0xFFB0B8C4);
                 if (total == 0) {
                     gg.text(font, Component.literal("还没有容器数据"), infoX, gridY + 88, 0xFFB0B8C4);
                     gg.text(font, Component.literal("点右下「重新扫描」"), infoX, gridY + 100, 0xFFB0B8C4);
@@ -406,13 +408,14 @@ public final class TerminalScreen extends Screen {
                     gg.text(font, Component.literal("并高亮它的位置"), infoX, gridY + 100, 0xFFB0B8C4);
                 }
             } else {
-                gg.text(font, Component.literal("容器内容"), infoX, gridY + 76, 0xFF9CDCFE);
-                gg.text(font, Component.literal("(" + selContainer.getX() + "," + selContainer.getY() + ","
-                        + selContainer.getZ() + ")"), infoX, gridY + 88, 0xFFB0B8C4);
-                gg.text(font, Component.literal("左键 拿到鼠标"), infoX, gridY + 106, 0xFFB0B8C4);
-                gg.text(font, Component.literal("Shift 整组进背包"), infoX, gridY + 118, 0xFFB0B8C4);
-                drawButton(gg, infoX, gridY + 136, 96, 14, "返回容器列表",
-                        inRect(mouseX, mouseY, infoX, gridY + 136, 96, 14), true);
+                gg.text(font, Component.literal("位置 (" + selContainer.getX() + "," + selContainer.getY() + ","
+                        + selContainer.getZ() + ")"), infoX, gridY + 76, 0xFFB0B8C4);
+                gg.text(font, Component.literal("左键 拿到鼠标"), infoX, gridY + 90, 0xFFB0B8C4);
+                gg.text(font, Component.literal("Shift 整组进背包"), infoX, gridY + 102, 0xFFB0B8C4);
+                gg.text(font, Component.literal("右键 1 个 · 中键 收藏"), infoX, gridY + 114, 0xFFB0B8C4);
+                gg.text(font, Component.literal("容器备注（回车保存）"), infoX, gridY + 130, 0xFF9CDCFE);
+                drawButton(gg, infoX, gridY + 160, 96, 14, "返回容器列表",
+                        inRect(mouseX, mouseY, infoX, gridY + 160, 96, 14), true);
             }
         } else if (global) {
             gg.text(font, Component.literal(az == null ? "未在分区内" : "全局视图（只读）"), infoX, gridY + 76, 0xFF9CDCFE);
@@ -873,7 +876,7 @@ public final class TerminalScreen extends Screen {
             }
             return true;
         }
-        if (containerTab && service.selectedContainer() != null && inRect(mx, my, infoX, gridY + 136, 96, 14)) {
+        if (containerTab && service.selectedContainer() != null && inRect(mx, my, infoX, gridY + 160, 96, 14)) {
             service.selectContainer(null);
             scroll = 0;
             return true;
