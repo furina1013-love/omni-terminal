@@ -1653,6 +1653,7 @@ public final class StorageService {
             ZoneStore.save(mc);
         }
         activeZone = z;
+        selectedContainer = null;
         lastAutoScanAt = System.currentTimeMillis();
         snapshots.clear();
         items.clear();

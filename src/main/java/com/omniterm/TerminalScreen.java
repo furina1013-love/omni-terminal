@@ -397,9 +397,14 @@ public final class TerminalScreen extends Screen {
 
         if (showContainers) {
             if (selContainer == null) {
-                gg.text(font, Component.literal("容器列表"), infoX, gridY + 76, 0xFF9CDCFE);
-                gg.text(font, Component.literal("点击容器查看内容"), infoX, gridY + 88, 0xFFB0B8C4);
-                gg.text(font, Component.literal("并高亮它的位置"), infoX, gridY + 100, 0xFFB0B8C4);
+                gg.text(font, Component.literal("容器列表 (" + total + ")"), infoX, gridY + 76, 0xFF9CDCFE);
+                if (total == 0) {
+                    gg.text(font, Component.literal("还没有容器数据"), infoX, gridY + 88, 0xFFB0B8C4);
+                    gg.text(font, Component.literal("点右下「重新扫描」"), infoX, gridY + 100, 0xFFB0B8C4);
+                } else {
+                    gg.text(font, Component.literal("点击容器查看内容"), infoX, gridY + 88, 0xFFB0B8C4);
+                    gg.text(font, Component.literal("并高亮它的位置"), infoX, gridY + 100, 0xFFB0B8C4);
+                }
             } else {
                 gg.text(font, Component.literal("容器内容"), infoX, gridY + 76, 0xFF9CDCFE);
                 gg.text(font, Component.literal("(" + selContainer.getX() + "," + selContainer.getY() + ","
@@ -774,6 +779,12 @@ public final class TerminalScreen extends Screen {
         int button = event.button();
         boolean shift = event.hasShiftDown();
         boolean carrying = service.isCarrying(minecraft);
+        if (noteBox != null && noteBox.isFocused()
+                && !inRect(mx, my, noteBox.getX(), noteBox.getY(), noteBox.getWidth(), noteBox.getHeight())) {
+            // 点别处时保存备注
+            StorageService.setContainerNote(minecraft, service.selectedContainer(), noteBox.getValue());
+            setFocused(null);
+        }
 
         if (inRect(mx, my, tabItemsX, tabY, 42, 14)) {
             craftTab = false;
@@ -862,35 +873,13 @@ public final class TerminalScreen extends Screen {
             }
             return true;
         }
-        if (service.selectedContainer() != null && inRect(mx, my, infoX, gridY + 136, 96, 14)) {
+        if (containerTab && service.selectedContainer() != null && inRect(mx, my, infoX, gridY + 136, 96, 14)) {
             service.selectContainer(null);
             scroll = 0;
             return true;
         }
         if (inRect(mx, my, refreshX, refreshY, 76, 14)) {
             if (service.mode() == StorageService.Mode.IDLE) service.forceRescan(minecraft);
-            return true;
-        }
-        if (service.activeZone() == null && (mx >= gridX && mx < gridX + gridW && my >= gridY && my < gridY + gridH) && button != 99) {
-            int gcol = (int) Math.floor((mx - gridX) / CELL);
-            int grow = (int) Math.floor((my - gridY) / CELL);
-            int gidx = scroll * cols + grow * cols + gcol;
-            List<StorageService.GlobalItem> glist = service.globalItems(minecraft, query());
-            if (gidx >= 0 && gidx < glist.size()) {
-                StorageService.GlobalItem g = glist.get(gidx);
-                ItemStack ref = g.icon();
-                if ("current".equals(g.primaryZoneId())) {
-                    if (shift) {
-                        service.requestTake(minecraft, ref, ref.getMaxStackSize(), false);
-                    } else {
-                        service.requestTakeToCursor(minecraft, ref, button == 1 ? 1 : ref.getMaxStackSize(), false);
-                    }
-                } else {
-                    ZoneStore.Zone tz = ZoneStore.findById(g.primaryZoneId());
-                    int amount = shift ? 0 : (button == 1 ? 1 : ref.getMaxStackSize());
-                    service.queueTake(minecraft, tz, ref, amount, shift);
-                }
-            }
             return true;
         }
         if (craftTab && cfg.showCraftingTab) {
@@ -1000,9 +989,9 @@ public final class TerminalScreen extends Screen {
                         if (button == 2) {
                             service.toggleFavorite(ref);
                         } else if (shift) {
-                            service.requestTakeFrom(minecraft, service.selectedContainer(), ref, ref.getMaxStackSize(), false);
+                            service.requestTakeFrom(minecraft, service.selectedContainer(), ref, ref.getCount(), false);
                         } else {
-                            service.requestTakeFrom(minecraft, service.selectedContainer(), ref, button == 1 ? 1 : ref.getMaxStackSize(), false);
+                            service.requestTakeFrom(minecraft, service.selectedContainer(), ref, button == 1 ? 1 : ref.getCount(), false);
                         }
                     }
                 }
@@ -1144,7 +1133,7 @@ public final class TerminalScreen extends Screen {
             if (idx != lastDragKey) {
                 lastDragKey = idx;
                 boolean showCraft = craftTab && cfg.showCraftingTab;
-                if (shift && !showCraft && !(globalView || service.activeZone() == null)) {
+                if (shift && !showCraft && !containerTab && !(globalView || service.activeZone() == null)) {
                     List<StorageService.ItemEntry> list = service.filteredItems(query());
                     if (idx < list.size()) {
                         ItemStack ref = list.get(idx).icon().copy();
@@ -1342,6 +1331,7 @@ public final class TerminalScreen extends Screen {
             return;
         }
         service.cancel(minecraft);
+        service.selectContainer(null);
         if (minecraft != null && minecraft.player != null) service.returnCarriedToInventory(minecraft);
         super.removed();
     }
@@ -1364,6 +1354,16 @@ public final class TerminalScreen extends Screen {
             int row = (int) Math.floor((my - gridY) / CELL);
             int idx = scroll * cols + row * cols + col;
             boolean gview = globalView || service.activeZone() == null;
+            if (containerTab && !(craftTab && cfg.showCraftingTab)) {
+                if (service.selectedContainer() == null) {
+                    List<StorageService.ContainerEntry> clist = service.zoneContainers(minecraft);
+                    if (idx < clist.size()) return clist.get(idx).icon();
+                } else {
+                    List<ItemStack> citems = service.containerContents(service.selectedContainer());
+                    if (idx < citems.size()) return citems.get(idx);
+                }
+                return ItemStack.EMPTY;
+            }
             if (craftTab && cfg.showCraftingTab && !gview) {
                 List<StorageService.RecipeGroup> list = service.filteredRecipeGroups(query());
                 if (idx < list.size()) return list.get(idx).result();
