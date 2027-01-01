@@ -103,6 +103,8 @@ public final class TerminalScreen extends Screen {
     private int restockY;
     private int organizeX;
     private int organizeY;
+    private int queueBtnX;
+    private int queueBtnY;
     private EditBox noteBox;
     private final java.util.Set<String> selectedKeys = new java.util.LinkedHashSet<>();
 
@@ -181,6 +183,8 @@ public final class TerminalScreen extends Screen {
         restockY = gridY + 216;
         organizeX = infoX + 98;
         organizeY = gridY + 198;
+        queueBtnX = infoX;
+        queueBtnY = gridY + 224;
         noteBox = new EditBox(font, infoX, gridY + 142, 140, 14, Component.literal("备注"));
         noteBox.setMaxLength(24);
         noteBox.setHint(Component.literal("备注（回车保存）"));
@@ -439,6 +443,12 @@ public final class TerminalScreen extends Screen {
             }
             drawButton(gg, organizeX, organizeY, 50, 14, "整理背包",
                     inRect(mouseX, mouseY, organizeX, organizeY, 50, 14), true);
+        }
+        int qcount = 0;
+        for (ZoneStore.Zone qz : ZoneStore.zonesFor(minecraft)) qcount += qz.queue.size();
+        if (qcount > 0) {
+            drawButton(gg, queueBtnX, queueBtnY, 100, 14, "清空队列(" + qcount + ")",
+                    inRect(mouseX, mouseY, queueBtnX, queueBtnY, 100, 14), true);
         }
 
         if (cfg.showInventory && minecraft != null && minecraft.player != null) {
@@ -856,6 +866,12 @@ public final class TerminalScreen extends Screen {
                     }
                 }
             }
+            return true;
+        }
+        if (inRect(mx, my, queueBtnX, queueBtnY, 100, 14)) {
+            int qcount = 0;
+            for (ZoneStore.Zone qz : ZoneStore.zonesFor(minecraft)) qcount += qz.queue.size();
+            if (qcount > 0) service.clearQueues(minecraft);
             return true;
         }
         if (!(craftTab && cfg.showCraftingTab) && !containerTab && inRect(mx, my, organizeX, organizeY, 50, 14)) {

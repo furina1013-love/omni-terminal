@@ -141,6 +141,7 @@ public final class StorageService {
     private boolean craftCollectStarted;
     private boolean craftReplaced;
     private ZoneStore.QueuedTake queueRetry;
+    private ZoneStore.Zone queueRetryZone;
     private BlockPos selectedContainer;
     private BlockPos hoveredContainer;
     private final List<LogEntry> opLog = new ArrayList<>();
@@ -412,6 +413,7 @@ public final class StorageService {
         pendingRequests.clear();
         afterScanAction = null;
         queueRetry = null;
+        queueRetryZone = null;
         mode = Mode.IDLE;
         status = "已取消";
     }
@@ -716,12 +718,21 @@ public final class StorageService {
             } else {
                 pendingPickupRef = ItemStack.EMPTY;
                 status = takeFull ? "背包已满或无法拿取" : "没有可拿取的物品";
-                if (queueRetry != null && activeZone != null) {
-                    activeZone.queue.add(0, queueRetry); // 队列取物失败放回队首，别把请求丢了
+                if (queueRetry != null) {
+                    ZoneStore.Zone rz = queueRetryZone != null ? queueRetryZone : activeZone;
+                    queueRetry.addRetry();
+                    String nm = queueRetry.ref().getHoverName().getString();
+                    if (rz != null && queueRetry.retries() <= 3) {
+                        rz.queue.add(queueRetry); // 放回队尾，不卡住后面的队列项
+                        status += " · 队列「" + nm + "」稍后重试(" + queueRetry.retries() + "/3)";
+                    } else {
+                        status = "队列项已取消：" + nm + "（背包满或物品不存在）";
+                    }
                     ZoneStore.requestSave(mc);
                 }
             }
             queueRetry = null;
+            queueRetryZone = null;
             rebuildItems();
             markRecipesDirty(mc);
         }
@@ -1711,23 +1722,70 @@ public final class StorageService {
     }
 
     private void processQueue(Minecraft mc) {
-        if (activeZone == null || activeZone.queue.isEmpty() || mc.screen != null || mc.player == null) return;
+        if (activeZone == null || mc.player == null) return;
+        if (mc.screen != null && !(mc.screen instanceof TerminalScreen)) return;
         if (mc.player.isShiftKeyDown()) return;
-        if (snapshots.isEmpty() && pendingScan.isEmpty()) {
-            // 该分区还没有缓存：先扫描一次，扫完后再继续队列
-            status = "为队列扫描分区「" + activeZone.name + "」...";
-            afterScanAction = () -> processQueueDirect(mc);
-            beginScan(mc);
+        if (!activeZone.queue.isEmpty()) {
+            if (snapshots.isEmpty() && pendingScan.isEmpty()) {
+                // 该分区还没有缓存：先扫描一次，扫完后再继续队列
+                status = "为队列扫描分区「" + activeZone.name + "」...";
+                afterScanAction = () -> processQueueDirect(mc);
+                beginScan(mc);
+                return;
+            }
+            processQueueDirect(mc);
             return;
         }
-        processQueueDirect(mc);
+        // 当前分区自己的队列空了：其它分区队列里如果物品就在当前分区的容器里，也顺手拿
+        for (ZoneStore.Zone z : ZoneStore.zonesFor(mc)) {
+            if (z == activeZone) continue;
+            for (int i = 0; i < z.queue.size(); i++) {
+                ZoneStore.QueuedTake q = z.queue.get(i);
+                if (snapshotHasItemAnywhere(q.ref())) {
+                    z.queue.remove(i);
+                    ZoneStore.requestSave(mc);
+                    requestTake(mc, q.ref(), q.all() ? 0 : q.amount(), q.all());
+                    queueRetry = q;
+                    queueRetryZone = z;
+                    return;
+                }
+            }
+        }
+    }
+
+    private boolean snapshotHasItemAnywhere(ItemStack ref) {
+        for (Snapshot s : snapshots.values()) {
+            for (ItemStack st : s.slots()) {
+                if (!st.isEmpty() && ItemStack.isSameItemSameComponents(st, ref)) return true;
+            }
+        }
+        return false;
+    }
+
+    /** 手动清空所有分区的取物队列，并取消定位目标。 */
+    public void clearQueues(Minecraft mc) {
+        int n = 0;
+        for (ZoneStore.Zone z : ZoneStore.zonesFor(mc)) {
+            n += z.queue.size();
+            z.queue.clear();
+        }
+        locateZoneId = null;
+        locateItem = ItemStack.EMPTY;
+        boolean wasQueuedTake = mode == Mode.TAKING && queueRetry != null;
+        if (wasQueuedTake) cancel(mc);
+        queueRetry = null;
+        queueRetryZone = null;
+        ZoneStore.save(mc);
+        status = n > 0 ? "已清空队列（" + n + " 项）" + (wasQueuedTake ? "，并取消了正在进行的取物" : "")
+                : (wasQueuedTake ? "已取消正在进行的队列取物" : "队列本来就是空的");
     }
 
     private void processQueueDirect(Minecraft mc) {
         if (activeZone == null || activeZone.queue.isEmpty() || mode != Mode.IDLE) return;
         ZoneStore.QueuedTake q = activeZone.queue.remove(0);
-        queueRetry = q;
         requestTake(mc, q.ref(), q.all() ? 0 : q.amount(), q.all());
+        queueRetry = q;
+        queueRetryZone = activeZone;
         ZoneStore.save(mc);
     }
 

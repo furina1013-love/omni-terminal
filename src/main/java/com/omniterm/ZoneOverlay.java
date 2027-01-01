@@ -156,26 +156,57 @@ final class ZoneOverlay {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || mc.screen != null) return;
         List<ZoneStore.Zone> zones = ZoneStore.zonesFor(mc);
-        // 世界中的分区名标签（投影到屏幕，跟随分区锚点）
-        if (OmniConfig.get().showZoneLabels) for (ZoneStore.Zone z : zones) {
+        // 分区名标签：始终显示（锚点在视野内 → 画在锚点上方；不在视野内但很近 → 顶部居中列出）
+        int offScreen = 0;
+        Vec3 pp = mc.player.position();
+        for (ZoneStore.Zone z : zones) {
             Vec3 anchorTop = new Vec3(z.x + 0.5, z.y + 2.4, z.z + 0.5);
+            double dist = pp.distanceTo(anchorTop);
             double[] sp = project(mc, anchorTop, gg.guiWidth(), gg.guiHeight());
-            if (sp == null) continue;
-            double sx = sp[0], sy = sp[1], dist = sp[2];
-            if (dist > 48 || sx < 16 || sx > gg.guiWidth() - 16 || sy < 12 || sy > gg.guiHeight() - 30) continue;
-            String label = z.name;
-            int w = mc.font.width(label);
-            int tx = (int) Math.round(sx - w / 2.0);
-            int ty = (int) Math.round(sy);
-            int zc = 0xFF000000 | z.color;
-            gg.fill(tx - 3, ty - 2, tx + w + 3, ty + 10, 0xA0000000);
-            gg.outline(tx - 4, ty - 3, w + 8, 14, zc);
-            gg.text(mc.font, label, tx, ty, 0xFFFFFFFF, true);
+            boolean onScreen = sp != null && sp[2] <= 96 && sp[0] >= 16 && sp[0] <= gg.guiWidth() - 16
+                    && sp[1] >= 12 && sp[1] <= gg.guiHeight() - 30;
+            if (onScreen) {
+                int w = mc.font.width(z.name);
+                int tx = (int) Math.round(sp[0] - w / 2.0);
+                int ty = (int) Math.round(sp[1]);
+                int zc = 0xFF000000 | z.color;
+                gg.fill(tx - 3, ty - 2, tx + w + 3, ty + 10, 0xA0000000);
+                gg.outline(tx - 4, ty - 3, w + 8, 14, zc);
+                gg.text(mc.font, z.name, tx, ty, 0xFFFFFFFF, true);
+            } else if (dist <= 32 && offScreen < 3) {
+                // 很近但不在视野里：顶部居中显示「箭头 名字 N格」
+                double dx = z.x + 0.5 - pp.x;
+                double dz = z.z + 0.5 - pp.z;
+                String label = z.name + " " + (int) Math.ceil(dist) + "格";
+                int w = mc.font.width(label);
+                int tx = gg.guiWidth() / 2 - w / 2;
+                int ty = 16 + offScreen * 12;
+                int zc = 0xFF000000 | z.color;
+                gg.fill(tx - 14, ty - 2, tx + w + 4, ty + 10, 0xA0000000);
+                gg.outline(tx - 15, ty - 3, w + 20, 14, zc);
+                org.joml.Vector3f dir = new org.joml.Vector3f((float) dx, 0f, (float) dz);
+                new org.joml.Quaternionf(mc.gameRenderer.getMainCamera().rotation()).conjugate().transform(dir);
+                drawArrow(gg, tx - 8, ty + 4, Math.atan2(dir.z, dir.x), 0xFFFFFFFF);
+                gg.text(mc.font, label, tx, ty, 0xFFFFFFFF, true);
+                offScreen++;
+            }
         }
         ZoneStore.Zone az = StorageService.get().activeZone();
         int x = 4;
         int y = 4;
-        String line = az != null ? "分区: " + az.name : "未在分区内（终端为全局视图）";
+        String line;
+        if (az != null) {
+            line = "分区: " + az.name;
+        } else {
+            ZoneStore.Zone nearest = null;
+            double nd = Double.MAX_VALUE;
+            for (ZoneStore.Zone z : zones) {
+                double d = pp.distanceTo(new Vec3(z.x + 0.5, z.y + 1.6, z.z + 0.5));
+                if (d < nd) { nd = d; nearest = z; }
+            }
+            line = nearest == null ? "未在分区内（终端为全局视图）"
+                    : "未在分区内 · 最近分区: " + nearest.name + " " + (int) Math.ceil(nd) + "格";
+        }
         if (az != null && !az.queue.isEmpty()) line += " · 队列 " + az.queue.size();
         gg.text(mc.font, line, x, y, 0xFFFFFFFF, true);
         // "前往分区"指引：经验条上方居中，箭头按镜头朝向实时旋转

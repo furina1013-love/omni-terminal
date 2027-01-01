@@ -60,7 +60,24 @@ public final class ZoneStore {
         }
     }
 
-    public record QueuedTake(ItemStack ref, int amount, boolean all) {}
+    public static final class QueuedTake {
+        private final ItemStack ref;
+        private final int amount;
+        private final boolean all;
+        private int retries;
+
+        public QueuedTake(ItemStack ref, int amount, boolean all) {
+            this.ref = ref;
+            this.amount = amount;
+            this.all = all;
+        }
+
+        public ItemStack ref() { return ref; }
+        public int amount() { return amount; }
+        public boolean all() { return all; }
+        public int retries() { return retries; }
+        public void addRetry() { retries++; }
+    }
 
     private static final List<Zone> ZONES = new ArrayList<>();
     private static final int[] COLORS = {
